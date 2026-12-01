@@ -1,0 +1,12 @@
+{
+  "extensionId": "mebhddhipdiaojljkgggecagpbnajdgg",
+  "publicKey": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtKFIG9pzarpgT580B+KEIuxRuxn6bCc2onzpNQsPXpjC2PK/uotUb9lKfJ7CUxJ4/PxriF8Fvm6J4Gm2o6fTRUOKbdaFbKNuPBmReeNgZBjEzaVGyzX5LmRcSydnjkLPbHyDHNMsUkKOg4ORefRQfIDT9pFu369AjBayeXn8JqnD3/haGJwJvUq86oCwXXAlwhNl0x2boT/Bv2CuSXHaYV0QqF/EDCxw5cCRhwuLy6rfWOXx0s2vKxycMvt6G8/ihzLfUbBsBcgnOIQ2o3mYkaqJ42E6A8H6T3VrhFTnn6gFvEq076SZeVLBqM0JIq9sBwIDyED1tukXx1cExGpBYwIDAQAB",
+  "baseVersion": "5.8.1.9",
+  "plannedVersion": "5.8.2.0",
+  "state": "awaiting OAuth registration and migration validation",
+  "legacyIds": [
+    "pkoaigenhlelpjjcobdfkhbpcjgmpdgc",
+    "fgcindojiacbnoinkhoheblakifomkol"
+  ],
+  "oauthScope": "https://www.googleapis.com/auth/drive.file"
+}
