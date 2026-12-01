@@ -1,0 +1,98 @@
+{
+  "manifest_version": 3,
+  "name": "Guía Rocabado para WebCeph",
+  "version": "5.8.1.9",
+  "description": "Guía cefalométrica, calibración asistida e importación de radiografías para WebCeph.",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://webceph.com/*",
+        "https://www.webceph.com/*"
+      ],
+      "js": [
+        "calibration-guard.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://webceph.com/*",
+        "https://www.webceph.com/*"
+      ],
+      "js": [
+        "calibration-main.js"
+      ],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://webceph.com/*",
+        "https://www.webceph.com/*"
+      ],
+      "js": [
+        "content.js",
+        "rules.js",
+        "results.js",
+        "calibration-detect.js",
+        "calibration.js",
+        "roc-visual-engine.js",
+        "roc-visual-reference.js",
+        "roc-visual-preview.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://docs.google.com/forms/*"
+      ],
+      "js": [
+        "rules.js",
+        "forms.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://webceph.com/*",
+        "https://www.webceph.com/*"
+      ],
+      "js": [
+        "importador-webceph.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "Guía Rocabado",
+    "default_popup": "popup.html"
+  },
+  "permissions": [
+    "storage",
+    "nativeMessaging",
+    "alarms",
+    "activeTab",
+    "sidePanel",
+    "scripting",
+    "identity"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "host_permissions": [
+    "https://raw.githubusercontent.com/*",
+    "https://webceph.com/*",
+    "https://www.webceph.com/*",
+    "https://secure-images.webceph.com/*",
+    "https://www.googleapis.com/*"
+  ],
+  "side_panel": {
+    "default_path": "importador/panel.html"
+  },
+  "oauth2": {
+    "client_id": "801541495756-khmaevf5o8regsu8mca8qgv5huio556u.apps.googleusercontent.com",
+    "scopes": [
+      "https://www.googleapis.com/auth/drive.file"
+    ]
+  }
+}
