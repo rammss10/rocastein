@@ -1,0 +1,1 @@
+document.getElementById('migration').onclick=()=>chrome.tabs.create({url:chrome.runtime.getURL('migration.html')}).catch(e=>{document.getElementById('msg').textContent=e.message});

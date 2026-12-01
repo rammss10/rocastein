@@ -1,0 +1,6 @@
+(function migrationBg(){
+ const M=RocaMigration,R=RocaVisualReference,C=RocaSyncCore,ARM='rocaMigrationArmV1',RESULT='rocaMigrationResultV1';let busy=false;
+ if(chrome.runtime.id!==M.FIXED)return;
+ chrome.runtime.onMessage.addListener((m,s,reply)=>{if(s.id!==chrome.runtime.id||s.url!==chrome.runtime.getURL('migration.html')||m?.type!=='roca-migration-arm')return;chrome.storage.session.set({[ARM]:Date.now()+300000}).then(()=>reply({ok:true}),()=>reply({ok:false}));return true});
+ chrome.runtime.onMessageExternal.addListener((m,s,reply)=>{if(!M.LEGACY.includes(s.id)||s.url!=='chrome-extension://'+s.id+'/migration.html'||m?.type!=='roca-migration-transfer')return;if(busy){reply({ok:false,message:'Migración en curso'});return}busy=true;(async()=>{const arm=(await chrome.storage.session.get(ARM))[ARM];if(!Number.isFinite(arm)||arm<Date.now())throw Error('Activa Recibir en Universal primero.');const d=await chrome.storage.local.get([M.BANK,M.OLD,M.FORM,M.CAL]);const out=M.merge(d,m.data,R,C);await chrome.storage.local.set({...out,[RESULT]:{count:out[M.BANK].length,at:Date.now(),source:s.id}});await chrome.storage.session.remove(ARM);return {ok:true,count:out[M.BANK].length}})().then(reply,e=>reply({ok:false,message:e.message||'No se completó la migración'})).finally(()=>busy=false);return true});
+})();

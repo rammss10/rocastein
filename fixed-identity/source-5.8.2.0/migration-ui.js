@@ -1,0 +1,9 @@
+(function migrationUI(){
+ const M=RocaMigration,R=RocaVisualReference,C=RocaSyncCore,q=id=>document.getElementById(id),status=s=>q('status').textContent=s,universal=chrome.runtime.id===M.FIXED;
+ q('mode').textContent=universal?'Instalación universal':'Instalación anterior';q('receive').hidden=!universal;q('send').hidden=universal;q('install').hidden=universal;
+ if(!universal&&!M.LEGACY.includes(chrome.runtime.id)){q('send').disabled=true;status('Este ID no está registrado para migración. No se enviarán datos.')}
+ q('receive').onclick=async()=>{try{const r=await chrome.runtime.sendMessage({type:'roca-migration-arm'});if(!r?.ok)throw Error('No se pudo activar la recepción');status('Recepción habilitada por 5 minutos. Abre la guía anterior y pulsa Transferir a Universal.')}catch(e){status(e.message)}};
+ q('send').onclick=async()=>{q('send').disabled=true;try{const d=await chrome.storage.local.get([M.BANK,M.OLD,M.FORM,M.CAL]),data=M.pack(d,R,C);if(!confirm('¿Transferir '+data.references.length+' referencias revisadas y los ajustes permitidos a ROCASTEIN Universal de este mismo Chrome? Confirma que tienes autorización. No se subirá nada a Internet ni se borrará la instalación anterior.'))return;const r=await chrome.runtime.sendMessage(M.FIXED,{type:'roca-migration-transfer',data});if(!r?.ok)throw Error(r?.message||'Instala Universal y activa Recibir antes.');status('Transferencia verificada: '+r.count+' referencias en Universal. Comprueba antes de desactivar la versión anterior.')}catch(e){status('No se completó: '+e.message)}finally{q('send').disabled=false}};
+ function refresh(){if(!universal)return;chrome.storage.local.get('rocaMigrationResultV1').then(d=>{const r=d.rocaMigrationResultV1;if(r)status('Migración recibida: '+r.count+' referencias. Comprueba los datos antes de desactivar la versión anterior.');})}
+ chrome.storage.onChanged.addListener((c,a)=>{if(a==='local'&&c.rocaMigrationResultV1)refresh()});refresh();
+})();
