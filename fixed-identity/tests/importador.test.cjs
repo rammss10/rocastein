@@ -100,12 +100,18 @@ test('Digitalización verifica la imagen del paciente y fecha correctos', () => 
   assert.equal(visited.length, 1);
 });
 
-async function register({hasImage = true, failure = ''} = {}) {
+async function register({
+  hasImage = true, failure = '', previous = '', activeRecord = false,
+  auditStage = 'record-empty-confirmed', auditHit = 'match', pagination = 'end',
+  actions = ['register'],
+} = {}) {
   let clock = 0;
-  let url = list;
+  let url = activeRecord ? root : list;
+  let afterAudit = false;
   const calls = [], fields = new Map(), data = new Map();
   const row = {...request, file: {name: 'test.png',size:10,type:'image/png'}, hash: 'fake-hash',
-    state:'Pendiente', flags:[]};
+    previous, state:previous?'Revisar envío anterior':'Pendiente', flags:[]};
+  if(previous)data.set('roca-import-checkpoints-v1', JSON.stringify({[row.hash]:{phase:previous,at:1}}));
   function getNode(id) {
     if (!fields.has(id)) fields.set(id, {value: '', add() {}, replaceChildren() {}, scrollIntoView() {}});
     return fields.get(id);
@@ -130,8 +136,10 @@ async function register({hasImage = true, failure = ''} = {}) {
     chrome: {
       tabs: {
         get: async () => ({url,status:'complete'}),
+        query: async () => activeRecord ? [{id:8,url}] : [],
+        update: async () => ({id:7}),
         onRemoved: {addListener() {}},
-        sendMessage: async (id, {kind,target:bound,destination,...rest}) => {
+        sendMessage: async (id, {kind,target:bound,...rest}) => {
           calls.push(kind);
           if(kind==='resumeCheck') return {ok:true,stage:'list'};
           if(kind==='fill') return {ok:true,stage:failure==='id-conflict'?'id-conflict':'consent',message:'Formulario comprobado'};
@@ -141,14 +149,25 @@ async function register({hasImage = true, failure = ''} = {}) {
             url=root;
             return {ok:true,stage:'submitted'};
           }
-          if(kind==='locate') return {ok:true,stage:'patient'};
+          if(kind==='auditList')return {ok:true,stage:'list',token:'page-1',pagination,results:[{
+            id:request.id,stage:auditHit,
+          }],occupiedIds:auditHit==='not-visible'?[]:[request.id]};
+          if(kind==='searchPatient')return {ok:true,stage:'search-filled'};
+          if(kind==='auditCase'){
+            if(activeRecord)assert.equal(id,8);
+            if(failure==='changed-after-audit'&&afterAudit)return {ok:true,stage:'image'};
+            afterAudit=true;
+            return {ok:true,stage:auditStage};
+          }
+          if(kind==='locate') {url=root;return {ok:true,stage:'patient'};}
           if(kind==='record') {
-            if(failure==='record-timeout')throw Error('The message port closed before a response was received.');
+            if(failure==='record-timeout'||failure==='record-uncertain')throw Error('The message port closed before a response was received.');
             return {ok:true,stage:'submitted'};
           }
-          if(kind==='recordStatus')return {ok:true,stage:'record'};
+          if(kind==='recordStatus')return {ok:true,stage:failure==='record-uncertain'?'waiting':'record'};
           if(kind==='confirmationTarget') return {ok:true,stage:'target',url:target};
           if(kind==='upload') {
+            if(previous==='uploadSubmitted')assert.equal(rest.requireEmpty,true);
             url = list;
             if(failure==='upload-response')throw Error('The message port closed before a response was received.');
             return {ok:true,stage:'uploaded-request'};
@@ -172,7 +191,7 @@ async function register({hasImage = true, failure = ''} = {}) {
   URL.createObjectURL = () => 'blob:fake';
   URL.revokeObjectURL = () => {};
   vm.runInContext(panel + '\nrows=[row];workTabId=7;show(0);', context);
-  await getNode('register').onclick();
+  for(const action of actions)await getNode(action).onclick();
   return {calls, row, url, getNode, phase: JSON.parse(data.get('roca-import-checkpoints-v1')||'{}')[row.hash]?.phase};
 }
 
@@ -219,5 +238,71 @@ test('si se pierde la respuesta al crear al paciente, no se inicia una carga', a
   const result=await register({failure:'create-timeout'});
   assert.deepEqual(writeCalls(result.calls), ['create']);
   assert.equal(result.phase,'patientSubmitted');
+  assert.equal(result.getNode('register').disabled,true);
+});
+
+
+test('al perder la respuesta de Añadir registro, verifica antes de enviar la imagen', async () => {
+  const result=await register({failure:'record-timeout'});
+  assert.deepEqual(writeCalls(result.calls), ['create','record','upload']);
+  assert(result.calls.includes('recordStatus'));
+  assert.equal(result.phase,'complete');
+});
+
+test('un registro incierto se recupera desde Verificar solo esta ficha', async () => {
+  const result=await register({failure:'record-uncertain', actions:['register','auditSelected']});
+  assert.deepEqual(writeCalls(result.calls), ['create','record']);
+  assert(result.calls.includes('auditList'));
+  assert.equal(result.phase,'recordSubmitted');
+  assert.equal(result.row.state,'Registro sin radiografía');
+  assert.equal(result.getNode('register').disabled,false);
+});
+
+test('un intento previo sin paciente visible ofrece búsqueda y preparación confirmada', async () => {
+  const options={previous:'uploadSubmitted',auditHit:'not-visible',pagination:'unknown'};
+  const before=await register({...options,actions:['auditSelected','findRecoveryPatient']});
+  assert.deepEqual(writeCalls(before.calls), []);
+  assert(before.calls.includes('searchPatient'));
+  assert.equal(before.getNode('register').disabled,true);
+  assert.equal(before.getNode('prepareRegistration').hidden,false);
+  const after=await register({...options,actions:['auditSelected','prepareRegistration']});
+  assert.deepEqual(writeCalls(after.calls), []);
+  assert.equal(after.row.state,'Pendiente');
+  assert.equal(after.getNode('register').disabled,false);
+});
+
+test('una coincidencia ambigua bloquea la preparación de otro paciente', async () => {
+  const result=await register({previous:'uploadSubmitted',auditHit:'conflict',actions:['auditSelected']});
+  assert.deepEqual(writeCalls(result.calls), []);
+  assert.equal(result.getNode('prepareRegistration').hidden,true);
+  assert.equal(result.getNode('register').disabled,true);
+});
+
+test('Verificar ficha abierta usa la pestaña visible y reconoce una carga existente', async () => {
+  const result=await register({previous:'uploadSubmitted',activeRecord:true,
+    auditStage:'image',actions:['auditOpen']});
+  assert.deepEqual(writeCalls(result.calls), []);
+  assert.equal(result.phase,'complete');
+  assert.equal(result.row.state,'Ya se encuentra registrada');
+});
+
+test('un registro confirmado vacío reanuda solo la carga tras la autorización', async () => {
+  const result=await register({previous:'uploadSubmitted',activeRecord:true,actions:['auditOpen','register']});
+  assert.deepEqual(writeCalls(result.calls), ['upload']);
+  assert.equal(result.phase,'complete');
+});
+
+test('si aparece una imagen después de verificar, el registro vuelve a bloquear la carga', async () => {
+  const result=await register({previous:'uploadSubmitted',activeRecord:true,
+    failure:'changed-after-audit',actions:['auditOpen','register']});
+  assert.deepEqual(writeCalls(result.calls), []);
+  assert.match(result.getNode('message').textContent,/Cambió el estado/);
+});
+
+test('un recuadro genérico de radiografía no autoriza repetir una carga incierta', async () => {
+  const result=await register({previous:'uploadSubmitted',activeRecord:true,hasImage:false,
+    auditStage:'record-empty',actions:['auditOpen']});
+  assert.deepEqual(writeCalls(result.calls), []);
+  assert.equal(result.phase,'uploadSubmitted');
   assert.equal(result.getNode('register').disabled,true);
 });

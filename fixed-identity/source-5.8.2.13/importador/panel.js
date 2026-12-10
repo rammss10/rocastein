@@ -1,0 +1,516 @@
+'use strict';
+const $=id=>document.getElementById(id), P=RocaParser, fields=['id','first','last','birth','exam','gender','race'];let rows=[],selected=-1,url=null,busy=false,stopRequested=false,auditBusy=false, workTabId=null, workWindowId=null, workOpening=null;
+const complete=r=>r.state==='Carga detectada'||r.state==='Ya se encuentra registrada';
+const runnable=r=>!r.hashError&&!r.sameFile&&!complete(r)&&!['Omitida','Por verificar','Revisar coincidencia','Identidad por confirmar','Imagen existente por ID','Revisar envío anterior','Registro por comprobar'].includes(r.state);
+const historyKey='roca-import-checkpoints-v1';
+const lastFileKey='roca-import-last-file-v1';
+function history(){try{const h=JSON.parse(localStorage.getItem(historyKey)||'{}');return h&&typeof h==='object'&&!Array.isArray(h)?h:{};}catch{return {};}}
+async function digest(file){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer()))].map(x=>x.toString(16).padStart(2,'0')).join('');}
+function checkpoint(r,phase){if(!r.hash)return;const h=history();h[r.hash]={phase,at:Date.now()};try{localStorage.setItem(historyKey,JSON.stringify(h));}catch{msg('No se pudo guardar el historial local; verifica WebCeph antes de reanudar.');throw Error('No se pudo conservar el avance local.');}r.previous=phase;}
+function rememberFile(row) {
+ if(!row.hash)return;
+ try{localStorage.setItem(lastFileKey,row.hash);}catch{}
+}
+function resumeIndex(items, checkpoints) {
+ let lastHash;
+ try{lastHash=localStorage.getItem(lastFileKey);}catch{}
+ const last=items.findIndex(r=>r.hash&&r.hash===lastHash);
+ if(last>=0)return last;
+ let newest=0, index=-1;
+ items.forEach((row,i)=>{
+  const time=checkpoints[row.hash]?.at;
+  if(Number.isFinite(time)&&time>newest){newest=time;index=i;}
+ });
+ return index;
+}
+const msg=s=>{$('message').textContent=s;};
+function save(){if(selected<0)return;let r=rows[selected];for(const k of fields)r[k]=$(k).value.trim();}
+function render(){let n=rows.filter(complete).length;$('count').textContent=`${rows.length} archivos · ${n} registradas (imagen detectada) · ${rows.length-n} restantes`;$('progress').max=rows.length||1;$('progress').value=n;const q=P.normalize($('search').value);$('queue').replaceChildren();rows.forEach((r,i)=>{if(q&&!P.normalize([r.first,r.last,r.id,r.exam,r.file.name].join(' ')).includes(q))return;const o=new Option(`${complete(r)?'✓':r.state==='Omitida'?'–':r.state==='Por verificar'?'◌':r.state==='Imagen existente por ID'?'≈':runnable(r)?'○':'!'} ${r.last} ${r.first} · ${r.state} · ${r.exam||'sin fecha'}`,i);o.selected=i===selected;$('queue').add(o);});}
+function show(i){selected=i;const r=rows[i];$('detail').hidden=!r;if(!r)return;rememberFile(r);$('skip').textContent=complete(r)?'Continuar con siguiente ficha':'Omitir por ahora';$('register').disabled=!runnable(r);$('register').textContent=r.auditStage==='patient-only'||emptyRecord(r.auditStage)?'Confirmo consentimiento y continuar carga':'Confirmo consentimiento y registro';for(const k of fields)$(k).value=r[k];$('status').textContent=r.state;$('acceptWebCephName').hidden=!r.webIdentity;$('prepareRegistration').hidden=!r.registrationCandidate;$('findRecoveryPatient').hidden=!pendingSubmission(r.previous)||complete(r)||runnable(r)||!r.id;$('prepareRegistration').textContent=r.registrationCandidate?.newId?'Es otro paciente · preparar nuevo ID':'Ya comprobé que no existe · preparar registro';$('genderSource').textContent=r.genderSource||'Sin dato explícito';$('filename').textContent=r.file.name;$('flags').textContent=r.flags.join(' · ')||'Sin avisos del lector (datos por confirmar).';if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(r.file);$('preview').src=url;updateAge();msg(r.auditError||'');render();}
+function updateAge(){let r=rows[selected];if(!r)return;const estimated=r.birthEstimated;let a=P.age($('birth').value,$('exam').value);$('refNotice').hidden=!estimated;$('age').textContent=estimated?`Edad al examen (dato original): ${r.reportedAge===null?'pendiente':r.reportedAge+' años'} · nacimiento referencial, no documentado`:`Edad al examen: ${a===null?(r.reportedAge===null?'pendiente':r.reportedAge+' años (archivo)'):a+' años'}${r.reportedAge===null?'':` · edad en nombre: ${r.reportedAge}`}`;}
+
+$('files').onchange=async()=>{if(busy)return;if(rows.length&&!confirm('¿Sustituir el lote actual? El historial local se conserva; se verificarán nuevamente los registros.'))return;if(workTabId!==null){try{await chrome.tabs.get(workTabId);}catch{workTabId=null;workStatus('Se abrirá otra pestaña de trabajo al verificar.');}}let all=[...$('files').files], files=all.filter(f=>/\.(png|jpe?g)$/i.test(f.name)).sort((a,b)=>a.name.localeCompare(b.name,'es',{numeric:true}));const ids=new Map(),seen=new Set(),dicoms=new Map();for(const f of all.filter(f=>/\.(dcm|dicom)$/i.test(f.name))){const k=RocaMetadata.key(f);dicoms.set(k,[...(dicoms.get(k)||[]),f]);}selected=-1;rows=files.map(file=>{let r=P.parse(file.name),base=r.id;if(base){let n=(ids.get(base)||0)+1;ids.set(base,n);if(n>1){r.id=base+'-'+String(n).padStart(2,'0');r.flags.push('Fecha de ID repetida: verificar código');}}let key=P.normalize(r.last+' '+r.first)+'|'+r.exam;if(seen.has(key))r.flags.push('Posible duplicado dentro del lote');seen.add(key);return {...r,file,state:'Por verificar'};});const checkpoints=history();busy=true;$('files').disabled=true;$('detail').hidden=true;try{for(let i=0;i<rows.length;i++){const r=rows[i],v=await RocaMetadata.resolve(r.file,dicoms.get(RocaMetadata.key(r.file))||[],r.gender);r.gender=v.gender;r.genderSource=v.source;if(!r.gender&&v.source.startsWith("Sin dato de sexo explícito")){const guess=RocaNames.suggest(r.first);if(guess){r.gender=guess;r.genderSource="Sugerencia por nombre (no documentada): verifica antes de registrar";r.genderSuggested=true;}}try{r.hash=await digest(r.file);}catch{r.flags.push('No se pudo calcular la huella del archivo');r.state='Registro por comprobar';r.hashError=true;}if(r.hash&&rows.slice(0,i).some(x=>x.hash===r.hash)){r.flags.push('Archivo idéntico a otro del lote: revisar duplicado');r.sameFile=true;}r.previous=checkpoints[r.hash]?.phase||'';if(r.previous)r.state='Revisar envío anterior';$('count').textContent=`Leyendo datos: ${i+1}/${rows.length}`;}}finally{busy=false;$('files').disabled=false;}const last=resumeIndex(rows,checkpoints);
+show(last>=0?last:rows.length?0:-1);
+render();
+if(rows.length)await audit();};
+const identityFields = ['id','first','last','exam'];
+let recheckTimer;
+$('queue').onchange=()=>{if(busy)return;clearTimeout(recheckTimer);save();show(+$('queue').value);};
+$('search').oninput=()=>{save();render();};
+for(const k of fields)$(k).oninput=()=>{
+ const r=rows[selected];
+ if(r&&!r.phase&&identityFields.includes(k)&&r[k]!==$(k).value.trim()){
+  clearTimeout(recheckTimer);
+  if(k==='id')r.idFromUser=true;
+  r.auditStage='';r.auditPage='';r.auditOpenUrl='';r.uploadTarget='';r.webIdentity=null;r.registrationCandidate=null;
+  r.state='Por verificar';
+  r.editedIdentity=true;
+  $('acceptWebCephName').hidden=true;
+  $('prepareRegistration').hidden=true;
+  $('status').textContent=r.state;
+  $('register').disabled=true;
+  msg('Identidad o fecha editada. Se comprobará la ficha cuando termines.');
+ }
+ save();
+ if(k==='gender'&&r){r.genderSuggested=false;$('genderSource').textContent=r.genderSource='Selección manual';}
+ if(k==='first'&&r?.genderSuggested){
+  r.gender=RocaNames.suggest(r.first);$('gender').value=r.gender;r.genderSuggested=!!r.gender;
+  $('genderSource').textContent=r.genderSource=r.gender?'Sugerencia por nombre (no documentada): verifica antes de registrar':'Sin dato explícito; seleccionar manualmente';
+ }
+ updateAge();
+};
+for(const k of identityFields)$(k).onblur=()=>{
+ const r=rows[selected];
+ if(busy||!r?.editedIdentity)return;
+ clearTimeout(recheckTimer);
+ recheckTimer=setTimeout(()=>{
+  if(busy||rows[selected]!==r||identityFields.includes(document.activeElement?.id))return;
+  if(r.id&&P.validISO(r.exam))void audit(true);
+ },750);
+};
+$('acceptWebCephName').onclick=()=>{
+ if(busy||selected<0)return;
+ const r=rows[selected],identity=r.webIdentity;
+ if(!identity||P.normalize($('id').value.trim())!==P.normalize(identity.id))return;
+ clearTimeout(recheckTimer);
+ $('first').value=identity.first;
+ $('last').value=identity.last;
+ save();
+ r.webIdentity=null;
+ void audit(true);
+};
+for(const b of document.querySelectorAll('[data-gender]'))b.onclick=()=>{if(busy||selected<0)return;$('gender').value=b.dataset.gender;$('gender').dispatchEvent(new Event('input'));};
+function isDateId(row) {
+ const base=row.exam.replaceAll('-','');
+ return /^20\d{6}$/.test(base)&&(row.id===base||row.id.startsWith(base+'-')&&/^\d{2,}$/.test(row.id.slice(base.length+1)));
+}
+const isGeneratedId=row=>!row.idFromUser&&isDateId(row);
+const previousPatientCreation=row=>row.previous==='patientSubmitted';
+const pendingSubmission=phase=>['patientSubmitted','recordSubmitted','uploadSubmitted'].includes(phase);
+const emptyRecord=stage=>stage==='record-empty'||stage==='record-empty-confirmed';
+function nextDateId(row, occupied) {
+ const base=row.exam.replaceAll('-','');
+ let n=2,id;
+ do{id=base+'-'+String(n++).padStart(2,'0');}while(occupied.has(P.normalize(id)));
+ return id;
+}
+function prepareDateId(row, id) {
+ row.id=id;
+ row.registrationCandidate=null;
+ row.state='Pendiente';
+ row.auditError='ID preparado: '+id+'. Revisa que los datos correspondan al paciente antes de registrar.';
+ const flag='ID único asignado por fecha repetida';
+ if(!row.flags.includes(flag))row.flags.push(flag);
+}
+$('prepareRegistration').onclick=()=>{
+ if(busy||selected<0)return;
+ save();
+ const r=rows[selected], candidate=r.registrationCandidate;
+ if(!candidate)return;
+ const occupied=new Set(candidate.occupied);
+ for(const other of rows)if(other!==r&&other.id)occupied.add(P.normalize(other.id));
+ if(candidate.newId){
+  if(!isGeneratedId(r))return;
+  prepareDateId(r,nextDateId(r,occupied));
+ }else{
+  if(!pendingSubmission(r.previous)||occupied.has(P.normalize(r.id)))return;
+  r.registrationCandidate=null;
+  r.state='Pendiente';
+  r.auditError='Ficha preparada. Revisa los datos antes de confirmar el registro.';
+ }
+ show(selected);
+};
+function checked(kind){save();const r=rows[selected];if(!r)throw Error('Selecciona una radiografía.');if(!runnable(r))throw Error('Esta ficha requiere verificación o ya está registrada.');if(!r.id||!r.first||!r.last||!P.validISO(r.exam))throw Error('Completa ID, nombres, apellidos y fecha de examen.');if(kind==='fill'&&(!r.gender||!r.race||!P.validISO(r.birth)||r.birth>r.exam))throw Error('Completa género, raza y fecha válida antes de preparar el paciente.');if(kind==='fill'&&r.birthEstimated&&(r.reportedAge===null||P.age(r.birth,r.exam)!==r.reportedAge))throw Error('La fecha referencial debe conservar la edad original.');if(rows.some((x,i)=>i!==selected&&P.normalize(x.id)===P.normalize(r.id)))throw Error('Hay otro ID igual en la cola. Corrígelo antes de continuar.');return r;}
+const delay=ms=>new Promise(r=>setTimeout(r,ms));
+// The worker tab is selected once and never inferred from the active tab.
+const workStatus=s=>{$('workStatus').textContent=s;};
+const workURL=u=>/^https:\/\/(www\.)?webceph\.com\/(?:[a-z]{2}\/)?records(?:\/|$)/i.test(u||'');
+async function createWorkTab(){
+ if(workOpening)return workOpening;
+ workOpening=(async()=>{const w=await chrome.windows.getCurrent();workWindowId=w.id;const t=await chrome.tabs.create({windowId:workWindowId,url:'https://webceph.com/es/records/',active:false});if(!Number.isInteger(t.id))throw Error('No se pudo abrir la pestaña de trabajo.');workTabId=t.id;workStatus('Pestaña de trabajo separada · puedes navegar en otras pestañas.');$('viewWork').disabled=false;return t.id;})();
+ try{return await workOpening;}finally{workOpening=null;}
+}
+async function tab(){
+ if(workTabId===null)await createWorkTab();const id=workTabId;
+ const end=Date.now()+35000;while(Date.now()<end){if(stopRequested)throw Error('Proceso detenido.');let t;try{t=await chrome.tabs.get(id);}catch{throw Error('Se cerró la pestaña de trabajo. Selecciona nuevamente la carpeta para verificar y recuperar el avance.');}
+ if(t.discarded)throw Error('Chrome suspendió la pestaña de trabajo. Ábrela y verifica el avance antes de continuar.');
+ if(workURL(t.url)&&t.status!=='loading')return id;
+ if(t.status!=='loading'&&!workURL(t.pendingUrl)&&t.url&&!workURL(t.url)&&t.url!=='about:blank')throw Error('La pestaña de trabajo salió de WebCeph. Ábrela y comprueba la sesión.');
+ await delay(350);}
+ throw Error('WebCeph no terminó de abrir la pestaña de trabajo. Comprueba la sesión y vuelve a verificar.');
+}
+$('viewWork').onclick=async()=>{try{const id=workTabId===null?await createWorkTab():workTabId;const t=await chrome.tabs.get(id);await chrome.tabs.update(id,{active:true});if(Number.isInteger(t.windowId))await chrome.windows.update(t.windowId,{focused:true});}catch(e){workStatus('Pestaña no disponible. Selecciona nuevamente la carpeta para recuperar el avance.');}};
+chrome.tabs.onRemoved.addListener(id=>{if(id!==workTabId)return;stopRequested=true;workStatus('Pestaña de trabajo cerrada. Vuelve a seleccionar la carpeta para recuperar el avance.');$('viewWork').disabled=true;});
+async function send(tid,kind,r,extra={}){if(stopRequested)throw Error('Proceso detenido. No se repetirán envíos ya solicitados.');if(tid!==workTabId)throw Error('La pestaña no pertenece a este lote.');const t=await chrome.tabs.get(tid);if(t.discarded)throw Error('Chrome suspendió la pestaña de trabajo. Verifica antes de continuar.');if(!workURL(t.url))throw Error('La pestaña de trabajo dejó de estar en los registros de WebCeph.');const data=Object.fromEntries(fields.map(k=>[k,r[k]]));const payload={source:'roca-import-pilot',kind,data,...extra};let ans;try{ans=await chrome.tabs.sendMessage(tid,payload);}catch(e){if(!/receiving end does not exist|could not establish connection/i.test(e.message))throw e;await chrome.scripting.executeScript({target:{tabId:tid},files:['importador-webceph.js']});ans=await chrome.tabs.sendMessage(tid,payload);}if(!ans?.ok){const err=Error(ans?.message||'WebCeph no respondió.');err.rejected=ans?.ok===false;throw err;}return ans;}
+async function poll(tid,kind,r,wanted,ms=40000){const end=Date.now()+ms;while(Date.now()<end){if(stopRequested)throw Error('Proceso detenido.');let a;try{a=await send(tid,kind,r);}catch(e){if(!/message port closed|frame was removed|document unloaded|receiving end|cannot access|could not establish/i.test(e.message))throw e;}if(a&&wanted.includes(a.stage))return a;await delay(450);}throw Error('WebCeph no confirmó '+kind+'. No se repetirá el envío. Abre el paciente/registro correcto y pulsa Registrar para continuar.');}
+function lock(on){busy=on;$('files').disabled=on;$('queue').disabled=on;$('search').disabled=on;for(const k of fields)$(k).disabled=on;for(const b of document.querySelectorAll('button'))if(b.id!=='stop'&&b.id!=='viewWork')b.disabled=on;$('stop').hidden=!on||auditBusy;if(!on&&rows[selected])$('register').disabled=!runnable(rows[selected]);$('auditStop').hidden=!(on&&auditBusy);$('auditStop').disabled=false;}
+async function fileData(r){if(r.file.size>15*1024*1024)throw Error('Archivo mayor de 15 MB: carga manual necesaria.');const data=await new Promise((res,rej)=>{const f=new FileReader();f.onload=()=>res(String(f.result).split(',')[1]);f.onerror=rej;f.readAsDataURL(r.file);});return {name:r.file.name,type:r.file.type||(/\.png$/i.test(r.file.name)?'image/png':'image/jpeg'),data};}
+function stopAtIdConflict(r, result) {
+ if(result.stage!=='id-conflict')return;
+ r.phase='';
+ r.auditStage='';
+ r.auditPage='';
+ r.auditOpenUrl='';
+ const notice=result.message+' Pulsa «Verificar solo esta ficha» para volver a comprobar el ID.';
+ r.auditError=notice;
+ r.state=r.previous?'Revisar envío anterior':'Revisar coincidencia';
+ show(selected);
+ throw Error(notice);
+}
+async function waitForUploadedImage(tid,row,target,{settle=0,timeout=18000}={}){
+ const started=Date.now();
+ let nextOpen=started+settle,opened=0;
+ while(Date.now()<started+timeout){
+  if(stopRequested)throw Error('Proceso detenido.');
+  try{
+   const current=await chrome.tabs.get(tid);
+   if(current.status!=='loading'){
+    if((await send(tid,'verify',row,{target})).stage==='image')return true;
+    if(opened<2&&Date.now()>=nextOpen){
+     const result=await send(tid,'openVerification',row,{target});
+     if(result.stage==='unrelated')return false;
+     if(result.stage==='opening')opened++;
+     nextOpen=Date.now()+(result.stage==='opening'?6500:1500);
+    }
+   }
+  }catch(e){if(!navTransient(e))throw e;}
+  await delay(550);
+ }
+ return false;
+}
+async function run(){if(busy)return;stopRequested=false;let r;try{r=checked('fill');const sig=JSON.stringify(fields.map(k=>r[k]));if(r.phase&&r.signature!==sig)throw Error('La ficha cambió después de iniciar. No se reanudará con datos distintos. Revisa manualmente el registro.');if(complete(r))throw Error('Esta ficha ya tiene una carga detectada.');lock(true);const tid=await tab();const file=await fileData(r);
+if(!r.phase&&(r.auditStage==='patient-only'||emptyRecord(r.auditStage))){
+ if(r.auditOpenUrl){
+  const current=await chrome.tabs.get(tid);
+  if(current.url!==r.auditOpenUrl)throw Error('Cambió la ficha abierta. Vuelve a verificarla.');
+ }else{
+  if(!r.auditPage)throw Error('Verifica nuevamente la ficha existente.');
+  await goListPage(tid,r.auditPage,r);
+  await poll(tid,'locate',r,['patient'],45000);
+ }
+ const a=await send(tid,'auditCase',r);if(a.stage!==r.auditStage)throw Error('Cambió el estado de la ficha existente. Verifica nuevamente.');r.signature=sig;r.phase=emptyRecord(a.stage)?'record':'patient';}
+if(!r.phase){const resume=await send(tid,'resumeCheck',r);if(resume.stage==='patient'){r.signature=sig;r.phase='patient';msg('Paciente existente verificado. Continuando sin volver a crearlo.');}else if(resume.stage==='existing-record'){throw Error('El paciente ya tiene registro en esa fecha. Comprueba la radiografía existente antes de cargar; no se sobrescribirá.');}else if(resume.stage!=='list'){throw Error('Abre la lista o la ficha existente que coincida con ID y nombre.');}}
+if(!r.phase){msg('1/4 · Abriendo y completando Nuevo paciente…');const a=await send(tid,'fill',r);stopAtIdConflict(r,a);msg(a.message);r.signature=sig;r.phase='consent';}
+if(r.phase==='consent'){msg('1/4 · Datos comprobados. Registrando con el consentimiento confirmado en el panel…');checkpoint(r,'patientSubmitted');r.phase='patientSubmitted';let result;try{result=await send(tid,'create',r,{authorization:true});}catch(e){if(e.rejected)r.phase='consent';throw e;}stopAtIdConflict(r,result);}
+if(r.phase==='patientSubmitted'){msg('2/4 · Buscando al paciente creado…');const result=await poll(tid,'locate',r,['patient','id-conflict'],45000);stopAtIdConflict(r,result);r.phase='patient';}
+if(r.phase==='patient'){
+ msg('2/4 · Añadiendo registro con la fecha de la radiografía…');
+ checkpoint(r,'recordSubmitted');r.phase='recordSubmitted';
+ try{await send(tid,'record',r);}catch(e){if(!navTransient(e))throw e;}
+}
+if(r.phase==='recordSubmitted'){await poll(tid,'recordStatus',r,['record'],45000);r.phase='record';}
+if(r.phase==='record'){
+ r.uploadTarget=(await send(tid,'confirmationTarget',r)).url;
+ if(!r.uploadTarget)throw Error('No se identificó la ficha de destino.');
+ msg('3/4 · Cargando la telerradiografía lateral…');
+ checkpoint(r,'uploadSubmitted');r.phase='uploadSubmitted';
+ try{await send(tid,'upload',r,{file,requireEmpty:r.auditStage==='record-empty-confirmed'});}
+ catch(e){if(!navTransient(e))throw e;}
+}
+if(r.phase==='uploadSubmitted'){
+ msg('4/4 · Verificando la carga en WebCeph…');
+ if(!await waitForUploadedImage(tid,r,r.uploadTarget,{settle:6500,timeout:45000})){
+  throw Error('WebCeph aún no muestra la radiografía en el registro esperado.');
+ }
+ checkpoint(r,'complete');r.phase='complete';r.state='Carga detectada';
+ show(selected);await advanceAfterUpload(tid,r);return;
+}
+}catch(e){
+ if(r?.phase==='uploadSubmitted'){
+  r.phase='';
+  r.state='Revisar envío anterior';
+  r.auditError=(e.message||String(e))+' Pulsa «Verificar solo esta ficha» para comprobar la carga.';
+  show(selected);
+ }else if(r?.phase==='recordSubmitted'){
+  r.phase='';
+  r.state='Revisar envío anterior';
+  r.auditError='WebCeph no confirmó el registro de la fecha indicada. Pulsa «Verificar solo esta ficha» para revisar el intento.';
+  show(selected);
+ }else if(r?.phase==='patientSubmitted'){
+  r.phase='';
+  r.state='Revisar envío anterior';
+  r.auditError='WebCeph no confirmó la creación. Pulsa «Verificar solo esta ficha» para recuperar el registro.';
+  show(selected);
+ }else msg(e.message||String(e));
+ $('message').scrollIntoView({block:'nearest'});
+}finally{lock(false);}}
+// Navigation is read-only and never resubmits a completed patient.
+function nextPending(){let i=rows.findIndex((r,j)=>j>selected&&runnable(r));return i<0?rows.findIndex(r=>runnable(r)):i;}
+async function advanceAfterUpload(tid,r){
+ if(rows[selected]!==r||r.phase!=='complete'||r.state!=='Carga detectada')throw Error('No se confirmó la ficha actual.');
+ if(stopRequested)throw Error('Carga detectada. Proceso detenido; pulsa Volver a lista y continuar para avanzar.');
+ const t=await chrome.tabs.get(tid),u=new URL(t.url);if(!/^https:\/\/(www\.)?webceph\.com$/.test(u.origin))throw Error('La pestaña dejó de estar en WebCeph.');
+ const prefix=u.pathname.match(/^\/(?:[a-z]{2}\/)?records\//i)?.[0];if(!prefix)throw Error('No se encontró la ruta de lista. Vuelve a WebCeph y continúa.');
+ msg('✓ Carga detectada. Volviendo a la lista de pacientes…');
+ if(u.pathname!==prefix){const check=await send(tid,'verify',r,{target:r.uploadTarget});if(check.stage!=='image')throw Error('La carga está confirmada. Abre la lista de pacientes para continuar.');}
+ await goListPage(tid,u.origin+prefix,r);if(stopRequested)throw Error('Proceso detenido.');
+ const i=nextPending();if(i>=0){$('search').value='';show(i);msg('✓ Carga anterior detectada. Revisa esta ficha y pulsa Registrar.');$('detail').scrollIntoView({block:'start'});}else{msg('✓ No quedan fichas pendientes. Revisa las cargas y las fichas omitidas.');render();}
+}
+$('register').onclick=run;$('stop').onclick=()=>{stopRequested=true;msg('Deteniendo…');};
+$('skip').onclick=async()=>{if(busy||selected<0)return;stopRequested=false;save();const r=rows[selected];if(r.state==='Ya se encuentra registrada'){const i=nextPending();if(i>=0)show(i);else msg('No quedan fichas listas para continuar.');return;}if(r.state==='Carga detectada'){lock(true);try{await advanceAfterUpload(await tab(),r);}catch(e){msg(e.message);}finally{lock(false);}return;}if(r.phase){msg('Esta ficha tiene un proceso iniciado. Verifica el registro y reanuda antes de omitirla.');return;}r.state='Omitida';const i=nextPending();if(i>=0)show(i);else{show(selected);msg('No quedan fichas pendientes en esta sesión.');}render();};
+
+const auditMsg=s=>{$('auditStatus').textContent=s;};
+function listURL(url){const u=new URL(url);if(!/^https:\/\/(www\.)?webceph\.com$/.test(u.origin))throw Error('La pestaña no está en WebCeph.');const prefix=u.pathname.match(/^\/(?:[a-z]{2}\/)?records\//i)?.[0];if(!prefix)throw Error('Abre la lista de pacientes de WebCeph.');return u.origin+prefix;}
+function atListPage(raw,target){
+ try{
+  const current=new URL(raw);
+  if(current.origin!==target.origin||current.pathname!==target.pathname)return false;
+  const listParams=url=>{
+   const params=new URLSearchParams(url.search);
+   if(!params.has('page'))params.set('page','1');
+   params.sort();
+   return params.toString();
+  };
+  return listParams(current)===listParams(target);
+ }catch{return false;}
+}
+const navTransient=e=>/navigation rejected|message port closed|frame was removed|document unloaded|receiving end|cannot access|could not establish|tab was closed|no frame/i.test(e.message||String(e));
+async function goListPage(tid,page,r){const target=new URL(page);if(tid!==workTabId)throw Error('Pestaña de trabajo incorrecta.');const t=await chrome.tabs.get(tid);if(listURL(t.url)!==target.origin+target.pathname||target.hash)throw Error('Ruta de lista no válida.');
+ async function arrived(ms){const end=Date.now()+ms;while(Date.now()<end){if(stopRequested)throw Error('Proceso detenido.');const a=await chrome.tabs.get(tid);if(a.discarded)throw Error('Chrome suspendió la pestaña de trabajo.');if(!workURL(a.url)&&a.status!=='loading')throw Error('WebCeph salió de los registros. Comprueba la sesión.');if(a.status!=='loading'&&atListPage(a.url,target)){try{const reply=await send(tid,'ping',r);if(reply.stage==='list'){const now=await chrome.tabs.get(tid);if(now.status!=='loading'&&atListPage(now.url,target))return true;}}catch(e){if(!navTransient(e))throw e;}}await delay(350);}return false;}
+ if(atListPage(t.url,target)&&await arrived(1500))return;
+ // Prefer in-document navigation; the browser may reject tabs.update while a
+ // background tab is navigating. Only retry this read-only operation.
+ let last='';for(let attempt=0;attempt<2;attempt++){if(stopRequested)throw Error('Proceso detenido.');try{if(attempt===0)await send(tid,'navigateList',r,{url:target.href});else await chrome.tabs.update(tid,{url:target.href});}catch(e){if(!navTransient(e))throw e;last=e.message;}
+ if(await arrived(12000))return;}
+ throw Error('No se pudo abrir la página de lista '+(target.searchParams.get('page')||'1')+' en la pestaña de trabajo. '+(last?'Chrome: '+last+'. ':'')+'Pulsa Ver pestaña de trabajo y luego Verificar registros.');}
+async function auditPage(tid,items,prior=null){const end=Date.now()+30000;while(Date.now()<end){if(stopRequested)throw Error('Verificación detenida.');let a;try{a=await send(tid,'auditList',items[0],{items:items.map(r=>({id:r.id,first:r.first,last:r.last,exam:r.exam,generatedId:isGeneratedId(r)}))});}catch(e){if(!/message port closed|frame was removed|document unloaded|receiving end|could not establish/i.test(e.message))throw e;}if(a?.stage==='list'&&a.token!==prior)return a;await delay(300);}throw Error('No se confirmó la página de pacientes.');}
+function applyAuditOutcome(r, result, where) {
+ if(result.stage==='image'){
+  checkpoint(r,'complete');
+  r.state='Ya se encuentra registrada';
+ }else if(result.stage==='patient-only'||emptyRecord(result.stage)){
+  if(r.previous==='complete'||(r.previous==='uploadSubmitted'&&result.stage!=='record-empty-confirmed')){
+   r.state='Revisar envío anterior';
+   r.auditError='No se ha comprobado que el registro esté vacío. Abre Digitalización en la fecha indicada y usa «Verificar ficha abierta».';
+  }else{
+   r.auditStage=result.stage;
+   r.auditPage=where.page||'';
+   r.auditOpenUrl=where.url||'';
+   r.state=emptyRecord(result.stage)?'Registro sin radiografía':'Paciente sin registro';
+   if(r.previous==='uploadSubmitted')r.auditError='WebCeph muestra el registro vacío. Revisa la fecha y confirma para continuar la carga.';
+  }
+ }else{
+  r.state='Registro por comprobar';
+  r.auditError='Abre el paciente correcto y selecciona el registro de la fecha exacta.';
+ }
+}
+
+async function inspectListedRecord(tid, row, page) {
+ await goListPage(tid,page,row);
+ const screen=await auditPage(tid,[row]);
+ const match=screen.results[0];
+ if(match?.stage!=='match'||P.normalize(match.id||row.id)!==P.normalize(row.id)){
+  throw Error('No se encontró nuevamente la ficha con el ID verificado.');
+ }
+ await poll(tid,'locate',row,['patient'],18000);
+ const result=await poll(tid,'auditCase',row,['image','patient-only','record-empty','record-empty-confirmed','check-image','review'],18000);
+ return inspectRecordImage(tid,row,result);
+}
+async function inspectRecordImage(tid,row,result){
+ if(result.stage!=='check-image'&&!(result.stage==='record-empty'&&row.previous==='uploadSubmitted'))return result;
+ const {url}=await send(tid,'confirmationTarget',row);
+ if(url&&await waitForUploadedImage(tid,row,url,{timeout:12000}))return {stage:'image'};
+ return result.stage==='record-empty'?result:{stage:'review'};
+}
+
+async function auditOpenedRecord() {
+ if(busy||selected<0)return;
+ save();
+ const r=rows[selected];
+ if(!r.id||!r.first||!r.last||!P.validISO(r.exam)||r.hashError||r.sameFile){
+  msg('Completa la identidad y la fecha. Revisa si la imagen está duplicada en la cola.');return;
+ }
+ if(r.phase&&!pendingSubmission(r.phase)){
+  msg('Esta ficha tiene un proceso iniciado. Revisa su estado antes de continuar.');return;
+ }
+ stopRequested=false;lock(true);
+ const previousTab=workTabId;
+ let confirmedTab=false;
+ try{
+  const [active]=await chrome.tabs.query({active:true,currentWindow:true});
+  if(active?.id&&workURL(active.url)&&new URL(active.url).pathname!==new URL(listURL(active.url)).pathname){
+   workTabId=active.id;
+  }
+  if(workTabId===null)throw Error('Abre el paciente en WebCeph y vuelve a pulsar «Verificar ficha abierta».');
+  const tid=await tab();
+  const t=await chrome.tabs.get(tid);
+  if(new URL(t.url).pathname===new URL(listURL(t.url)).pathname)throw Error('Abre la ficha del paciente en la pestaña de trabajo.');
+  let result=r.uploadTarget?await send(tid,'verify',r,{target:r.uploadTarget}):{stage:'waiting'};
+  if(result.stage!=='image')result=await send(tid,'auditCase',r);
+  if(result.stage==='waiting')throw Error('No pude confirmar el nombre, el ID o la fecha en la ficha abierta. Copia el ID tal como figura en WebCeph.');
+  result=await inspectRecordImage(tid,r,result);
+  const confirmed=await chrome.tabs.get(tid);
+  confirmedTab=['image','patient-only','record-empty','record-empty-confirmed'].includes(result.stage);
+  if(confirmedTab&&tid!==previousTab){
+   $('viewWork').disabled=false;
+   workStatus('Ficha comprobada en la pestaña de WebCeph abierta.');
+  }
+  r.phase='';r.auditStage='';r.auditPage='';r.auditOpenUrl='';r.auditError='';
+  applyAuditOutcome(r,result,{url:confirmed.url});
+  show(selected);
+  if(!r.auditError)msg('Ficha verificada · '+r.state+'.');
+ }catch(e){msg(e.message||String(e));}
+ finally{
+  if(!confirmedTab)workTabId=previousTab;
+  lock(false);render();
+ }
+}
+
+async function audit(onlySelected=false){
+ if(busy||!rows.length)return;
+ save();
+ const selection=selected;
+ const scoped=onlySelected?rows.slice(selection,selection+1):rows;
+ const items=scoped.filter(r=>!complete(r)&&(!r.phase||pendingSubmission(r.phase))&&r.id&&P.validISO(r.exam));
+ if(!items.length){
+  const notice='No hay fichas pendientes con datos suficientes para verificar en esta selección.';
+  auditMsg(notice);if(onlySelected)msg(notice);return;
+ }
+ // Recheck an interrupted attempt without discarding its submission checkpoint.
+ for(const r of items)if(pendingSubmission(r.phase))r.phase='';
+ stopRequested=false;auditBusy=true;lock(true);
+ const progress=text=>{auditMsg(text);if(onlySelected)msg(text);};
+ progress(onlySelected?'Verificando esta ficha en WebCeph…':'Verificando el lote en WebCeph…');
+ let tid,base,coverage=false,scanned=0,scanError='';const found=new Map(),occupied=new Set(),idCounts=new Map(),collisions=new Map();try{
+ if(workTabId!==null){try{await chrome.tabs.get(workTabId);}catch{workTabId=null;}}
+ tid=await tab();
+ if(onlySelected&&items[0].previous==='uploadSubmitted'&&items[0].uploadTarget){
+  const r=items[0];
+  if(await waitForUploadedImage(tid,r,r.uploadTarget,{timeout:12000})){
+   r.auditError='';
+   applyAuditOutcome(r,{stage:'image'},{});
+   show(selection);
+   progress('Radiografía detectada en WebCeph.');
+   return;
+  }
+ }
+ // An interrupted form can cover the list. Verify in a fresh tab and leave the form untouched.
+ if((await send(tid,'ping',items[0])).stage==='patient-form-open')tid=await createWorkTab();
+ const t=await chrome.tabs.get(await tab());
+ base=listURL(t.url);
+ for(const r of items){r.auditStage='';r.auditPage='';r.auditOpenUrl='';r.auditError='';r.webIdentity=null;r.registrationCandidate=null;r.editedIdentity=false;r.state=r.previous?'Revisar envío anterior':'Por verificar';}
+ await goListPage(tid,base,items[0]);let prior=null;const tokens=new Set();
+ try{for(let p=0;p<100;p++){const a=await auditPage(tid,items,prior);if(tokens.has(a.token))break;tokens.add(a.token);scanned++;const page=(await chrome.tabs.get(tid)).url;
+ for(const id of a.occupiedIds||[]){const key=P.normalize(id);occupied.add(key);idCounts.set(key,(idCounts.get(key)||0)+1);}
+ a.results.forEach((result,i)=>{if(result.stage==='not-visible')return;const r=items[i],id=result.id||r.id;if(result.stage==='id-collision'){if(!collisions.has(r))collisions.set(r,new Set());collisions.get(r).add(P.normalize(id));occupied.add(P.normalize(id));return;}const old=found.get(r);if(old)found.set(r,{stage:'conflict'});else found.set(r,{stage:result.stage,page,id,identity:result.identity});if(result.stage==='match')occupied.add(P.normalize(id));});
+ progress(`Revisando lista de WebCeph · página ${scanned}`);if(a.pagination==='end'){coverage=true;break;}if(a.pagination!=='next')break;prior=a.token;await send(tid,'auditNext',items[0]);}}catch(e){if(stopRequested||!scanned)throw e;scanError=e.message||String(e);coverage=false;}
+ let k=0;for(const [r,hit] of found){if(stopRequested)throw Error('Verificación detenida.');progress(`Comprobando fichas existentes: ${++k}/${found.size}`);
+ if(hit.stage==='id-match'&&hit.identity&&(idCounts.get(P.normalize(hit.id))||0)<=1){
+  r.state='Identidad por confirmar';
+  r.webIdentity=hit.identity;
+  const official=`${hit.identity.last}, ${hit.identity.first}`;
+  const guidance='Si es la misma persona, pulsa «Usar el nombre de WebCeph».';
+  r.auditError=`ID ${hit.id} encontrado. En WebCeph figura como ${official}. ${guidance}`;
+  try{
+   const row={...r,...hit.identity};
+   const result=await inspectListedRecord(tid,row,hit.page);
+   if(result.stage==='image'&&r.idFromUser&&!isDateId(r)&&!pendingSubmission(r.previous)){
+    applyAuditOutcome(r,result,{});
+    r.webIdentity=null;
+    r.auditError=`Imagen detectada por el ID y la fecha. En WebCeph figura como ${official}.`;
+   }else if(result.stage==='image'){
+    r.state='Imagen existente por ID';
+    r.auditError=`Ese ID ya muestra una radiografía en esta fecha. En WebCeph figura como ${official}. ${guidance}`;
+   }
+  }catch(e){if(stopRequested)throw e;}
+  render();
+  continue;
+ }
+ if(hit.stage!=='match'||(!coverage&&hit.id!==r.id)||collisions.get(r)?.has(P.normalize(hit.id))||(idCounts.get(P.normalize(hit.id))||0)>1){r.state='Revisar coincidencia';r.auditError='Compara el nombre completo y el ID con la ficha existente en WebCeph. Si el ID es distinto, copia el que figura en WebCeph y verifica esta ficha otra vez.';continue;}if(hit.id!==r.id){r.id=hit.id;r.idFromUser=true;if(!r.flags.includes('ID existente recuperado de WebCeph'))r.flags.push('ID existente recuperado de WebCeph');}try{
+ const c=await inspectListedRecord(tid,r,hit.page);
+ applyAuditOutcome(r,c,{page:hit.page});
+ }catch(e){r.state='Registro por comprobar';r.auditError=e.message||String(e);if(stopRequested)throw e;}render();}
+ // A creation checkpoint records an attempt. Later phases can include an actual upload.
+ const candidates=items.filter(r=>!found.has(r)&&!r.hashError&&(!r.previous||pendingSubmission(r.previous)));
+ const reserved=new Set(occupied);
+ for(const r of rows)if(!candidates.includes(r)&&r.id)reserved.add(P.normalize(r.id));
+ for(const r of candidates){
+  if(!r.first||!r.last){
+   r.auditError='Completa el nombre y el apellido y verifica la ficha antes de registrar.';
+   continue;
+  }
+  const duplicateName=rows.some(x=>x!==r&&P.normalize(x.last+' '+x.first)===P.normalize(r.last+' '+r.first)&&x.exam===r.exam);
+  if(duplicateName||r.sameFile){
+   r.state='Revisar coincidencia';
+   r.auditError='Hay una coincidencia dentro del lote. Revisa esta ficha antes de registrar.';
+   continue;
+  }
+  const idOccupied=reserved.has(P.normalize(r.id));
+  const knownCollision=collisions.has(r)&&isGeneratedId(r);
+  if(r.previous&&!previousPatientCreation(r)){
+   r.state='Revisar envío anterior';
+   if(!idOccupied||knownCollision){
+    r.registrationCandidate={occupied:[...reserved],newId:knownCollision};
+    r.auditError='La revisión no encontró al paciente. Usa «Buscar paciente en WebCeph» y comprueba el nombre y el ID. Si confirmas que el paciente no existe, puedes preparar el registro.';
+   }else{
+    r.auditError='El ID ingresado está ocupado. Busca al paciente y verifica su ficha.';
+   }
+   continue;
+  }
+  if(!coverage){
+   r.state=r.previous?'Revisar envío anterior':'Por verificar';
+   r.auditError='La lista quedó incompleta. Si el paciente ya existe, ábrelo en la pestaña de trabajo y pulsa «Verificar ficha abierta».';
+   if(knownCollision||previousPatientCreation(r)&&!idOccupied){
+    r.registrationCandidate={occupied:[...reserved],newId:knownCollision};
+    r.auditError=knownCollision
+     ?'El ID de la fecha pertenece a otra persona. Si comprobaste que este paciente aún no existe, pulsa «Es otro paciente · preparar nuevo ID».'
+     :'WebCeph no confirmó la creación y la lista quedó incompleta. Si buscaste al paciente en WebCeph y confirmaste que no existe, puedes preparar el registro desde aquí.';
+   }
+   continue;
+  }
+  if(idOccupied){
+   if(!isGeneratedId(r)){
+    r.state='Revisar coincidencia';
+    r.auditError='El ID ingresado ya está ocupado. Verifica la ficha del paciente.';
+    continue;
+   }
+   prepareDateId(r,nextDateId(r,reserved));
+  }else if(previousPatientCreation(r)){
+   r.auditError='No encontré al paciente en la lista completa de WebCeph. La ficha está lista para registrar.';
+  }
+  reserved.add(P.normalize(r.id));
+  r.state='Pendiente';
+ }
+ for(const r of items){
+  if(r.state==='Revisar envío anterior'&&!r.auditError){
+   r.auditError='Quedó un intento anterior pendiente de verificación. Busca al paciente en WebCeph y abre su ficha.';
+  }
+ }
+ await goListPage(tid,base,items[0]);
+ const first=rows.findIndex(runnable);
+ if(onlySelected)show(selection);
+ else if(rows[selection]&&!complete(rows[selection]))show(selection);
+ else if(first>=0)show(first);
+ else if(rows[selection])show(selection);
+ auditMsg(`${scanned} página(s) revisadas · ${items.filter(complete).length} cargas existentes detectadas. ${coverage?'Fin de paginación identificado.':'Cobertura no confirmada: verifica duplicados no visibles antes de registrar.'} ${scanError?'Verificación parcial: '+scanError+' ':''}Compara visualmente las imágenes existentes.`);
+ if(onlySelected&&!rows[selection]?.auditError)msg('Verificación terminada. '+rows[selection].state+'.');
+ }catch(e){
+  const error=e.message||String(e);
+  for(const r of items)if(!complete(r)&&!r.auditStage&&r.state!=='Revisar coincidencia'&&r.state!=='Revisar envío anterior'){
+   r.state='Por verificar';r.auditError=error;
+  }
+  if(tid&&base&&!stopRequested)try{await goListPage(tid,base,items[0]);}catch{}
+  const next=rows.findIndex(runnable);
+  if(onlySelected)show(selection);
+  else if(next>=0)show(next);
+  else if(rows[selection])show(selection);
+  progress(error);
+ }finally{auditBusy=false;lock(false);render();}
+}
+$('audit').onclick=()=>audit();$('auditSelected').onclick=()=>audit(true);$('auditOpen').onclick=auditOpenedRecord;$('auditStop').onclick=()=>{stopRequested=true;auditMsg('Deteniendo verificación…');};
+
+$('findRecoveryPatient').onclick=async()=>{
+ if(busy||selected<0)return;
+ const r=rows[selected];
+ stopRequested=false;lock(true);
+ try{
+  const tid=await tab(),current=await chrome.tabs.get(tid);
+  const base=listURL(current.url);
+  if(new URL(current.url).pathname!==new URL(base).pathname)await goListPage(tid,base,r);
+  const stage=(await send(tid,'searchPatient',r)).stage;
+  const active=await chrome.tabs.update(tid,{active:true});
+  if(Number.isInteger(active.windowId))await chrome.windows.update(active.windowId,{focused:true});
+  msg((stage==='search-filled'?'Busca también por nombre si el ID no aparece.':'Busca por el ID o por el nombre en WebCeph.')+' Abre la ficha y pulsa «Verificar ficha abierta».');
+ }catch(e){msg(e.message||String(e));}
+ finally{lock(false);}
+};
