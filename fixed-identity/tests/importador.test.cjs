@@ -103,14 +103,18 @@ test('Digitalización verifica la imagen del paciente y fecha correctos', () => 
 async function register({
   hasImage = true, failure = '', previous = '', activeRecord = false,
   auditStage = 'record-empty-confirmed', auditHit = 'match', pagination = 'end',
-  actions = ['register'],
+  actions = ['register'], completed = false, followingRows = [],
 } = {}) {
   let clock = 0;
   let url = activeRecord ? root : list;
   let afterAudit = false;
   const calls = [], fields = new Map(), data = new Map();
   const row = {...request, file: {name: 'test.png',size:10,type:'image/png'}, hash: 'fake-hash',
-    previous, state:previous?'Revisar envío anterior':'Pendiente', flags:[]};
+    previous, phase:completed?'complete':'',
+    state:completed?'Carga detectada':previous?'Revisar envío anterior':'Pendiente', flags:[]};
+  const sequence = followingRows.map((state,i)=>({...request,id:'TST-00'+(i+2),
+    file:{name:'otra-'+i+'.png'},hash:'siguiente-'+i,state,flags:[],
+    auditError:state==='Por verificar'?'Completa el nombre antes de registrar.':''}));
   if(previous)data.set('roca-import-checkpoints-v1', JSON.stringify({[row.hash]:{phase:previous,at:1}}));
   function getNode(id) {
     if (!fields.has(id)) fields.set(id, {value: '', add() {}, replaceChildren() {}, scrollIntoView() {}});
@@ -121,7 +125,7 @@ async function register({
   }
   class TestDate extends Date { static now() { return clock; } }
   const context = vm.createContext({
-    row, Date:TestDate, URL, URLSearchParams, FileReader,
+    row, sequence, Date:TestDate, URL, URLSearchParams, FileReader,
     document: {getElementById: getNode, querySelectorAll: () => []},
     localStorage: {
       getItem: key => data.get(key),
@@ -190,9 +194,10 @@ async function register({
   });
   URL.createObjectURL = () => 'blob:fake';
   URL.revokeObjectURL = () => {};
-  vm.runInContext(panel + '\nrows=[row];workTabId=7;show(0);', context);
+  vm.runInContext(panel + '\nrows=[row,...sequence];workTabId=7;show(0);', context);
   for(const action of actions)await getNode(action).onclick();
-  return {calls, row, url, getNode, phase: JSON.parse(data.get('roca-import-checkpoints-v1')||'{}')[row.hash]?.phase};
+  const selectedRow=vm.runInContext('rows[selected]',context);
+  return {calls, row, url, getNode, selectedRow, phase: JSON.parse(data.get('roca-import-checkpoints-v1')||'{}')[row.hash]?.phase};
 }
 
 const writeCalls = calls => calls.filter(call => ['create','record','upload'].includes(call));
@@ -305,4 +310,44 @@ test('un recuadro genérico de radiografía no autoriza repetir una carga incier
   assert.deepEqual(writeCalls(result.calls), []);
   assert.equal(result.phase,'uploadSubmitted');
   assert.equal(result.getNode('register').disabled,true);
+});
+
+
+test('una ficha cargada y luego borrada se puede verificar y preparar otra vez', async () => {
+  const options={previous:'complete',completed:true,auditHit:'not-visible',pagination:'unknown'};
+  const checked=await register({...options,actions:['auditSelected']});
+  assert(checked.calls.includes('auditList'));
+  assert.deepEqual(writeCalls(checked.calls), []);
+  assert.equal(checked.phase,'complete');
+  assert.equal(checked.getNode('findRecoveryPatient').hidden,false);
+  assert.equal(checked.getNode('register').disabled,true);
+  const prepared=await register({...options,actions:['auditSelected','prepareRegistration']});
+  assert.deepEqual(writeCalls(prepared.calls), []);
+  assert.equal(prepared.phase,'complete');
+  assert.equal(prepared.row.state,'Pendiente');
+  assert.equal(prepared.getNode('register').disabled,false);
+});
+
+test('una ficha cargada con imagen existente sigue protegida al verificarla otra vez', async () => {
+  const result=await register({previous:'complete',completed:true,auditStage:'image',actions:['auditSelected']});
+  assert(result.calls.includes('auditCase'));
+  assert.deepEqual(writeCalls(result.calls), []);
+  assert.equal(result.row.state,'Ya se encuentra registrada');
+  assert.equal(result.getNode('register').disabled,true);
+  assert.equal(result.getNode('prepareRegistration').hidden,true);
+});
+
+test('cuando solo fue borrado el registro de la fecha, se recupera la ficha del paciente existente', async () => {
+  const result=await register({previous:'complete',completed:true,activeRecord:true,
+    auditStage:'patient-only',actions:['auditOpen','register']});
+  assert.deepEqual(writeCalls(result.calls), ['record','upload']);
+  assert.equal(result.row.state,'Carga detectada');
+});
+
+test('al terminar una carga se muestra la siguiente ficha aunque requiera revisar el nombre', async () => {
+  const result=await register({followingRows:['Por verificar','Pendiente']});
+  assert.equal(result.selectedRow.id,'TST-002');
+  assert.equal(result.selectedRow.state,'Por verificar');
+  assert.equal(result.getNode('register').disabled,true);
+  assert.match(result.getNode('message').textContent,/Completa el nombre/);
 });
