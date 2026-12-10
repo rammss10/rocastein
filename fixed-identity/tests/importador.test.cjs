@@ -17,6 +17,31 @@ test('el ZIP publicado coincide con el catálogo y el manifiesto', () => {
   assert.equal(createHash('sha256').update(readFileSync(zip)).digest('hex'), catalog.sha256);
   assert.equal(JSON.parse(readPackage('manifest.json')).version, catalog.version);
 });
+
+test('el menú y el importador muestran la versión instalada según Chrome', () => {
+  for (const [file, script] of [
+    ['popup.html', 'version-label.js'],
+    ['importador/panel.html', '../version-label.js'],
+  ]) {
+    const html = readPackage(file);
+    assert.match(html, /<span id="rocaVersion"><\/span>/);
+    assert(html.includes('<script src="' + script + '"></script>'));
+    assert.doesNotMatch(html, /ROCASTEIN[^<]*\bv?\d+\.\d+\.\d+/);
+    const source = readPackage(path.posix.normalize(path.posix.join(path.posix.dirname(file), script)));
+    for (const version of [catalog.version, '9.9.9.9']) {
+      const label = {};
+      vm.runInNewContext(source, {
+        document: {getElementById: id => {
+          assert.equal(id, 'rocaVersion');
+          return label;
+        }},
+        chrome: {runtime: {getManifest: () => ({version})}},
+      });
+      assert.equal(label.textContent, 'v' + version);
+    }
+  }
+});
+
 const origin = 'https://webceph.com';
 const list = origin + '/es/records/';
 const root = list + 'patient-a/';
