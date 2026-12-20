@@ -486,3 +486,22 @@ test('si WebCeph sigue ocupado, conserva el registro y termina sin pedir otra al
  assert.deepEqual(writeCalls(r.calls),['create','record']);
  assert.match(r.getNode('message').textContent,/No se envió/);
 });
+
+test('año explícito de toma, códigos finales y conservación de identificador',()=>{
+ const ctx={};vm.runInNewContext(readPackage('importador/parser.js'),ctx);
+ for(const [tag,year] of [['TOMADA 2025 - C1 (2)',2025],['TOMADO 2019 - H2',2019],['TOMADO2026',2026],['tomada en 2023',2023],['TOMADO 2015',2015],['',2026]]){
+  const r=ctx.RocaParser.parse('ANA LUZ EDAD 22 AÑOSPEREZ LUNA_20261116_201045.'+tag+'.jpg');
+  assert.equal(r.exam,year+'-11-16');assert.equal(r.id,'20261116');
+  assert.equal(r.first,'ANA LUZ');assert.equal(r.last,'PEREZ LUNA');
+  assert.equal(r.birth,(year-22)+'-01-01');assert.equal(r.birthEstimated,true);
+ }
+ const parse=ctx.RocaParser.parse;
+ assert.equal(parse('PEREZ LUNA ANA_20240229 TOMADA 2025.jpg').exam,'');
+ assert.equal(parse('PEREZ LUNA ANA_20261116 TOMADA 2025 TOMADO 2024.jpg').exam,'');
+ assert.equal(parse('PEREZ LUNA ANA_20261116 NAC 05022001 TOMADA 2023.jpg').birth,'2001-02-05');
+});
+test('registro con fecha de archivo anterior bloquea otra alta',async()=>{
+ const result=await register({activeRecord:true,auditStage:'old-date',actions:['auditOpen','register']});
+ assert.equal(result.getNode('register').disabled,true);
+ assert.deepEqual(writeCalls(result.calls),[]);
+});
