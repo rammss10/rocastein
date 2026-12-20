@@ -463,7 +463,8 @@ test('se conserva el bloqueo ante coincidencia posible, cambio de ID o lista par
    get(field).value=value;get(field).oninput();
    assert.equal(get('register').disabled,true);
   }]});
-  assert.equal(result.calls.filter(k=>k==='auditList').length,1);
+  // A partial list adds a surname search (read-only); with no changed result it stays blocked.
+  if(pagination==='end')assert.equal(result.calls.filter(k=>k==='auditList').length,1);
   assert.deepEqual(writeCalls(result.calls),[]);
  }
 });
@@ -739,4 +740,52 @@ test('carpeta activa excluye subcarpetas y bloquea archivos anteriores incluso c
  assert.equal(ctx.folderBatch([{name:'a.jpg'}]),null);
  ctx.checkSource(ctx.rows[0]);ctx.rows[0].file=old;assert.throws(()=>ctx.checkSource(ctx.rows[0]));
  ctx.rows[0].file=f;nodes.preview.src='blob:other';assert.throws(()=>ctx.checkSource(ctx.rows[0]));
+});
+
+test('envío anterior a 5.8.2.35 conserva fecha e ID ya registrados', async () => {
+  const {webcrypto} = require('node:crypto');
+  const digest = async b => Buffer.from(await webcrypto.subtle.digest('SHA-256', await b.arrayBuffer())).toString('hex');
+  const ctx = {Blob, Date, isNaN, digest, P:{normalize:s=>String(s).toUpperCase()}};
+  vm.runInNewContext(panel.slice(panel.indexOf('// Rows sent before 5.8.2.35'), panel.indexOf('function checkpoint')), ctx);
+  const base = {hash:'h1', first:'Dany', last:'Medina', takenYear:2024, fileDate:'2026-11-17', exam:'2024-01-01', id:'20240101', flags:[]};
+  const old = {...base, exam:'2024-11-17', id:'20261117'};
+  const r = {...base, flags:[]};
+  await ctx.restorePrevious(r, {phase:'complete', proof:await ctx.proofFor(old)});
+  assert.equal(r.exam, '2024-11-17'); assert.equal(r.id, '20261117');
+  const other = {...base, flags:[]};
+  await ctx.restorePrevious(other, {phase:'complete', proof:'otra'});
+  assert.equal(other.exam, '2024-01-01');
+  const saved = {...base, flags:[]};
+  await ctx.restorePrevious(saved, {phase:'complete', proof:'x', exam:'2024-05-02', id:'20240502'});
+  assert.equal(saved.id, '20240502');
+});
+
+test('lista incompleta permite confirmar paciente nuevo tras buscar por apellido', () => {
+  assert.match(panel, /if\(!r\.previous&&!idOccupied\)\{\s*r\.registrationCandidate=\{occupied:\[\.\.\.reserved\],newId:false\}/);
+  assert.match(panel, /if\(\(r\.previous&&!hasSubmissionHistory\(r\.previous\)\)\|\|occupied\.has/);
+  assert.match(panel, /searchPatient',r\.previous\?r:\{\.\.\.r,query:r\.last\}/);
+  assert.match(page, /const q=d\.query\|\|d\.id;/);
+});
+
+test('lista incompleta: búsqueda automática por apellido', async () => {
+  const src = panel.slice(panel.indexOf('// When the full list could not be read'), panel.indexOf('async function inspectListedRecord'));
+  const run = async (pages, filled='search-filled') => {
+    let i = 0; const sent = [];
+    const ctx = {stopRequested:false, delay:async()=>{}, goListPage:async()=>{},
+      send:async(t,k,d)=>{sent.push(d.query);return {stage:filled};},
+      auditPage:async()=>pages[Math.min(i++,pages.length-1)]};
+    vm.runInNewContext(src, ctx);
+    return [await ctx.searchBySurname(1,'b',{last:'QUISPE MAMANI'}), sent];
+  };
+  const base = {token:'p1', pagination:'next', results:[{stage:'not-visible'}]};
+  let [res, sent] = await run([base, {token:'f', pagination:'unknown', results:[{stage:'not-visible'}]}]);
+  assert.equal(res.result, 'absent'); assert.deepEqual(sent, ['QUISPE']);
+  [res] = await run([base, {token:'f', pagination:'unknown', results:[{stage:'conflict'}]}]);
+  assert.equal(res.result, 'seen');
+  [res] = await run([base, {token:'f', pagination:'next', results:[{stage:'not-visible'}]}]);
+  assert.equal(res.result, 'unknown');
+  [res] = await run([base]);
+  assert.equal(res.result, 'unknown');
+  [res] = await run([base], 'waiting');
+  assert.equal(res.result, 'unknown');
 });
