@@ -491,12 +491,13 @@ test('año explícito de toma, códigos finales y conservación de identificador
  const ctx={};vm.runInNewContext(readPackage('importador/parser.js'),ctx);
  for(const [tag,year] of [['TOMADA 2025 - C1 (2)',2025],['TOMADO 2019 - H2',2019],['TOMADO2026',2026],['tomada en 2023',2023],['TOMADO 2015',2015],['',2026]]){
   const r=ctx.RocaParser.parse('ANA LUZ EDAD 22 AÑOSPEREZ LUNA_20261116_201045.'+tag+'.jpg');
-  assert.equal(r.exam,year+'-11-16');assert.equal(r.id,'20261116');
+  const d=tag?year+'-01-01':'2026-11-16';
+  assert.equal(r.exam,d);assert.equal(r.id,d.replaceAll('-',''));
   assert.equal(r.first,'ANA LUZ');assert.equal(r.last,'PEREZ LUNA');
   assert.equal(r.birth,(year-22)+'-01-01');assert.equal(r.birthEstimated,true);
  }
  const parse=ctx.RocaParser.parse;
- assert.equal(parse('PEREZ LUNA ANA_20240229 TOMADA 2025.jpg').exam,'');
+ assert.equal(parse('PEREZ LUNA ANA_20240229 TOMADA 2025.jpg').exam,'2025-01-01');
  assert.equal(parse('PEREZ LUNA ANA_20261116 TOMADA 2025 TOMADO 2024.jpg').exam,'');
  assert.equal(parse('PEREZ LUNA ANA_20261116 NAC 05022001 TOMADA 2023.jpg').birth,'2001-02-05');
 });
@@ -515,18 +516,18 @@ test('fecha amarilla DD/MM/AAAA, desacuerdo, año y fecha referencial',()=>{
  assert.equal(p.chooseDate([hit('04/07/2023'),hit('09/07/2023')]),'');
  assert.equal(p.chooseDate([hit('31/02/2023'),hit('31/02/2023')]),'');
  const row=p.parse('ANA 23 AÑOS PEREZ LUNA_20261117_104525 TOMADA 2023.jpg');
- p.applyDate(row,read);
- assert.equal(row.exam,read);assert.equal(row.birth,'2000-01-01');assert.equal(row.id,'20230704');
- p.applyDate(row,'2024-07-04');assert.equal(row.exam,'');
- p.applyDate(row,'');assert.equal(row.exam,'');
+ for(const iso of [read,'2024-07-04','']){
+  p.applyDate(row,iso);
+  assert.equal(row.exam,'2023-01-01');assert.equal(row.birth,'2000-01-01');assert.equal(row.id,'20230101');assert.equal(row.datePending,false);
+ }
 });
 
 test('lectura vacía conserva año de toma y nacimiento referencial sin confirmar la fecha',()=>{
  const ctx={};vm.runInNewContext(readPackage('importador/parser.js'),ctx);
  const p=ctx.RocaParser,r=p.parse('ANA 22 AÑOS PEREZ LUNA_20261116_201045 TOMADA 2025 - C1 (2).jpg');
  p.applyDate(r,'');
- assert.equal(r.exam,'2025-11-16');assert.equal(r.birth,'2003-01-01');
- assert.equal(r.datePending,true);assert.equal(r.reportedAge,22);
+ assert.equal(r.exam,'2025-01-01');assert.equal(r.birth,'2003-01-01');
+ assert.equal(r.datePending,false);assert.equal(r.reportedAge,22);
  assert.equal(r.first,'ANA');assert.equal(r.last,'PEREZ LUNA');
  assert.match(readPackage('importador/panel.html'),/id="confirmDate"/);
 });
@@ -541,12 +542,12 @@ test('fecha junto a hora requiere coincidencia de día y mes en varios ajustes',
  assert.equal(p.timedDate(hits.map(h=>({...h,str:'31/04/2024'})),'2024'),'');
  const r=p.parse('ANA 22 AÑOS PEREZ LUNA_20261116_201045 TOMADA 2024.jpg');
  p.applyDate(r,p.timedDate(hits,r.takenYear));
- assert.equal(r.exam,'2024-08-21');assert.equal(r.datePending,false);
+ assert.equal(r.exam,'2024-01-01');assert.equal(r.datePending,false);
 });
 
 test('la fecha impresa cambia el ID propuesto antes de contar repeticiones',()=>{
  const ctx={};vm.runInNewContext(readPackage('importador/parser.js'),ctx);
- const p=ctx.RocaParser,r=p.parse('ANA 22 AÑOS PEREZ LUNA_20261116_201045 TOMADA 2025.jpg');
+ const p=ctx.RocaParser,r=p.parse('ANA 22 AÑOS PEREZ LUNA_20261116_201045.jpg');
  p.applyDate(r,'2025-12-10');
  assert.equal(r.exam,'2025-12-10');assert.equal(r.id,'20251210');assert.equal(r.fileDate,'2026-11-16');
 });
