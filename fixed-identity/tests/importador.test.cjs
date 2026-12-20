@@ -649,3 +649,31 @@ test('la huella de un archivo no acredita una fecha distinta',async()=>{
  assert.equal(r.row.state,'Imagen por comparar');
  assert.deepEqual(writeCalls(r.calls),[]);
 });
+
+test('casilla Telerradiografía con encabezado de aviso repetido durante el clic',async()=>{
+ let listener, changes=0;
+ const box={innerText:'Siguiente paso: suba una telerradiografía lateral. Las fotos subidas se guardan reducidas para WebCeph. Subir',querySelectorAll:()=>[btn]};
+ class Input {type='file';isConnected=true;dispatchEvent(e){if(e.type==='change')changes++;}}
+ const input=new Input();
+ const btn={innerText:'Subir',textContent:'Subir',parentElement:box,classList:{contains:()=>false},getAttribute:()=>null,
+ click(){listener({target:input,preventDefault(){},stopImmediatePropagation(){}})}};
+ const body={innerText:'Registro 1 : 2025-05-12'};
+ const tile={...btn,innerText:'Telerradiografía',textContent:'Telerradiografía',closest:()=>null,
+ click(){body.innerText+='\nRegistro 1 · 2025-05-12';listener({target:input,preventDefault(){},stopImmediatePropagation(){}})}};
+ btn.click=()=>assert.fail('Se esperaba el recuadro de telerradiografía');
+ const ctx={document:{body,querySelectorAll:q=>q.startsWith('button')?[btn,tile]:[]},
+ location:new URL('https://webceph.com/es/records/demo/?page=1'),URL,HTMLInputElement:Input,HTMLLabelElement:class{},
+ window:{addEventListener(k,f){listener=f},removeEventListener(){}},Event,DataTransfer:class{files=[];items={add:f=>this.files.push(f)}}};
+ vm.runInNewContext(page.slice(0,page.indexOf('chrome.runtime.onMessage.addListener'))+
+ 'visible=()=>true;identity=()=>true;fileFrom=f=>f;globalThis.api={auditCase,upload,openVerification,emptyLateralActions};})();',ctx);
+ const d={exam:'2025-05-12'};
+ assert.equal(ctx.api.auditCase(d).stage,'record-empty-confirmed');
+ assert.equal(ctx.api.openVerification(d,'https://webceph.com/es/records/demo/2025-05-12/digitization/').stage,'waiting');
+ await ctx.api.upload(d,{name:'demo.jpg',size:10},true);
+ assert.equal(changes,1);
+ for(const heading of ['Registro 2 · 2025-05-12','Registro 1 · 2025-05-13','Registro 1 : 2025-05-12']){
+  body.innerText='Registro 1 : 2025-05-12\n'+heading;
+  await assert.rejects(ctx.api.upload(d,{name:'demo.jpg',size:10},true),/varios registros/);
+ }
+ assert.equal(changes,1);
+});
