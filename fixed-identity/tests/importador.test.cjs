@@ -112,7 +112,7 @@ async function register({
   const row = {...request, file: {name: 'test.png',size:10,type:'image/png'}, hash: 'fake-hash',
     previous, phase:completed?'complete':'',
     state:completed?'Carga detectada':previous?'Revisar envío anterior':'Pendiente', flags:[]};
-  const sequence = followingRows.map((state,i)=>({...request,id:'TST-00'+(i+2),
+  const sequence = followingRows.map((state,i)=>({...request,first:'Otra'+i,id:'TST-00'+(i+2),
     file:{name:'otra-'+i+'.png'},hash:'siguiente-'+i,state,flags:[],
     auditError:state==='Por verificar'?'Completa el nombre antes de registrar.':''}));
   if(previous)data.set('roca-import-checkpoints-v1', JSON.stringify({[row.hash]:{phase:previous,at:1}}));
@@ -154,9 +154,9 @@ async function register({
             url=root;
             return {ok:true,stage:'submitted'};
           }
-          if(kind==='auditList')return {ok:true,stage:'list',token:'page-1',pagination,results:[{
+          if(kind==='auditList')return {ok:true,stage:'list',token:'page-1',pagination,indexWords:['ana','existente'].map(w=>[...w].reduce((a,c)=>(31*a+c.charCodeAt(0))>>>0,0)),results:rest.items.map(()=>({
             id:request.id,stage:auditHit,
-          }],occupiedIds:auditHit==='not-visible'?[]:[request.id]};
+          })),occupiedIds:auditHit==='not-visible'?[]:[request.id]};
           if(kind==='searchPatient')return {ok:true,stage:'search-filled'};
           if(kind==='auditCase'){
             if(activeRecord)assert.equal(id,8);
@@ -438,5 +438,28 @@ test('salir de una edición hacia género no inicia búsquedas y mantiene bloque
   assert.equal(result.row.gender,'Masculino');
   assert.equal(result.getNode('register').disabled,true);
   assert.deepEqual(result.calls,[]);
+ }
+});
+
+test('un solo recorrido al inicio para dos altas, género y corrección de apellido',async()=>{
+ const result=await register({auditHit:'not-visible',followingRows:['Por verificar'],
+  actions:['audit','register',get=>{
+   get('last').value='Corregido';get('last').oninput();
+   get('Masculino').onclick();
+   assert.equal(get('register').disabled,false);
+  },'register']});
+ assert.equal(result.calls.filter(k=>k==='auditList').length,1);
+ assert.deepEqual(writeCalls(result.calls),['create','record','upload','create','record','upload']);
+ assert.equal(result.selectedRow.gender,'Masculino');
+ assert.equal(result.selectedRow.state,'Carga detectada');
+});
+test('se conserva el bloqueo ante coincidencia posible, cambio de ID o lista parcial',async()=>{
+ for(const [field,value,pagination] of [['last','Existente','end'],['id','Otro','end'],['first','Cambio','unknown'],['exam','2025-05-12','end']]){
+  const result=await register({pagination,auditHit:'not-visible',actions:['audit',get=>{
+   get(field).value=value;get(field).oninput();
+   assert.equal(get('register').disabled,true);
+  }]});
+  assert.equal(result.calls.filter(k=>k==='auditList').length,1);
+  assert.deepEqual(writeCalls(result.calls),[]);
  }
 });
