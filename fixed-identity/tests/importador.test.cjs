@@ -505,3 +505,18 @@ test('registro con fecha de archivo anterior bloquea otra alta',async()=>{
  assert.equal(result.getNode('register').disabled,true);
  assert.deepEqual(writeCalls(result.calls),[]);
 });
+
+test('fecha amarilla DD/MM/AAAA, desacuerdo, año y fecha referencial',()=>{
+ const ctx={};vm.runInNewContext(readPackage('importador/parser.js'),ctx);
+ const p=ctx.RocaParser;
+ const hit=str=>({str,weak:.6,margin:.1,score:.7});
+ const read=p.chooseDate([hit('04/07/2023'),hit('04/07/2023')]);
+ assert.equal(read,'2023-07-04');
+ assert.equal(p.chooseDate([hit('04/07/2023'),hit('09/07/2023')]),'');
+ assert.equal(p.chooseDate([hit('31/02/2023'),hit('31/02/2023')]),'');
+ const row=p.parse('ANA 23 AÑOS PEREZ LUNA_20261117_104525 TOMADA 2023.jpg');
+ p.applyDate(row,read);
+ assert.equal(row.exam,read);assert.equal(row.birth,'2000-01-01');assert.equal(row.id,'20261117');
+ p.applyDate(row,'2024-07-04');assert.equal(row.exam,'');
+ p.applyDate(row,'');assert.equal(row.exam,'');
+});
