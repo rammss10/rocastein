@@ -351,3 +351,20 @@ test('al terminar una carga se muestra la siguiente ficha aunque requiera revisa
   assert.equal(result.getNode('register').disabled,true);
   assert.match(result.getNode('message').textContent,/Completa el nombre/);
 });
+
+test('edad pegada al apellido y año de toma distinto del archivo',()=>{
+ const ctx={};vm.runInNewContext(readPackage('importador/parser.js'),ctx);
+ for(const marker of ['26AÑOS','26anos ','26 años']){
+  const r=ctx.RocaParser.parse('ANA '+marker+'PEREZ LUNA_20261116_195322.TOMADA 2023.jpg');
+  assert.equal(r.reportedAge,26);assert.equal(r.first,'ANA');assert.equal(r.last,'PEREZ LUNA');
+  assert.equal(r.birthEstimated,true);assert(r.flags.some(x=>x.includes('2023')));
+ }
+ const normal=ctx.RocaParser.parse('PEREZ_LUNA_ANA_20250501_123456,24AÑOS.png');
+ assert.equal(normal.first,'ANA');assert.equal(normal.last,'PEREZ LUNA');assert.equal(normal.reportedAge,24);
+});
+test('al registrar no recorre el lote y espacia los intentos sin duplicar la carga',async()=>{
+ const {calls}=await register({hasImage:false});
+ assert(!calls.includes('auditList')&&!calls.includes('auditNext'));
+ assert(calls.filter(k=>k==='verify').length<=26);
+ assert.deepEqual(writeCalls(calls),['create','record','upload']);
+});
