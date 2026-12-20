@@ -708,3 +708,22 @@ test('el aviso se cierra al hacer clic: conserva el destino y rechaza cambios re
   else{await assert.rejects(attempt);assert.equal(delivered,0);}
  }
 });
+test('recuperación automática limitada al selector sin entrega de la ficha actual',async()=>{
+ for(const mode of ['ok','miss','lost','changed','occupied','twice','stop']){
+  let attempts=0,checks=0;
+  const ctx={stopRequested:false,chrome:{tabs:{get:async()=>({url:'demo'})}},checkpoint(){},msg(){},navTransient:()=>false,
+   waitForSlot:async()=>{checks++;if(mode==='occupied')throw Error('imagen');if(mode==='stop')ctx.stopRequested=true;},
+   send:async(tid,kind,r,opts)=>{
+    if(kind==='confirmationTarget')return {url:mode==='changed'?'other':'demo'};
+    assert.equal(kind,'upload');assert.equal(opts.expectedUrl,'demo');attempts++;
+    if(mode==='lost')throw Error('sin respuesta');
+    return {stage:mode==='ok'||(mode!=='twice'&&attempts===2)?'uploaded-request':'picker-missed'};
+   }};
+  vm.runInNewContext(panel.slice(panel.indexOf('async function uploadCurrent'),panel.indexOf('async function run()')),ctx);
+  const r={uploadTarget:'demo'},job=ctx.uploadCurrent(1,r,{});
+  if(['changed','occupied','twice','stop'].includes(mode))await assert.rejects(job);
+  else {await job;assert.equal(r.phase,'uploadSubmitted');}
+  assert.equal(attempts,['miss','twice'].includes(mode)?2:1);
+  assert.equal(checks,['ok','lost'].includes(mode)?0:1);
+ }
+});
