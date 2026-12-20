@@ -767,25 +767,42 @@ test('lista incompleta permite confirmar paciente nuevo tras buscar por apellido
   assert.match(page, /const q=d\.query\|\|d\.id;/);
 });
 
-test('lista incompleta: búsqueda automática por apellido', async () => {
-  const src = panel.slice(panel.indexOf('// When the full list could not be read'), panel.indexOf('async function inspectListedRecord'));
-  const run = async (pages, filled='search-filled') => {
-    let i = 0; const sent = [];
-    const ctx = {stopRequested:false, delay:async()=>{}, goListPage:async()=>{},
-      send:async(t,k,d)=>{sent.push(d.query);return {stage:filled};},
-      auditPage:async()=>pages[Math.min(i++,pages.length-1)]};
+test('lista incompleta: búsqueda automática por apellido e ID', async () => {
+  const src = panel.slice(panel.indexOf('// Read-only: filter a freshly loaded'), panel.indexOf('async function inspectListedRecord'));
+  const run = async (byName, byId, filled='search-filled', reserved=new Set()) => {
+    const sent = []; let phase = 0, seq = [];
+    const ctx = {stopRequested:false, delay:async()=>{}, goListPage:async()=>{}, chrome:{tabs:{reload:async()=>{seq=[];}}},
+      P:{normalize:x=>String(x).toUpperCase()}, isGeneratedId:()=>true,
+      prepareDateId:(r,id)=>{r.id=id;}, nextDateId:r=>r.id+'-02',
+      send:async(t,k,d)=>{sent.push(d.query);phase++;return {stage:filled};},
+      auditPage:async()=>{const pages=phase===0?[]:phase===1?byName:byId;seq.push(1);
+        return seq.length===1?{token:'base',pagination:'next',results:[{stage:'not-visible'}],occupiedIds:[]}:pages;}};
     vm.runInNewContext(src, ctx);
-    return [await ctx.searchBySurname(1,'b',{last:'QUISPE MAMANI'}), sent];
+    const r = {last:'QUISPE MAMANI', first:'ANA', id:'20150101'};
+    return [await ctx.quickAbsent(1,'b',r,reserved), sent, r];
   };
-  const base = {token:'p1', pagination:'next', results:[{stage:'not-visible'}]};
-  let [res, sent] = await run([base, {token:'f', pagination:'unknown', results:[{stage:'not-visible'}]}]);
-  assert.equal(res.result, 'absent'); assert.deepEqual(sent, ['QUISPE']);
-  [res] = await run([base, {token:'f', pagination:'unknown', results:[{stage:'conflict'}]}]);
+  const empty = {token:'f', pagination:'unknown', results:[{stage:'not-visible'}], occupiedIds:[]};
+  let [res, sent, r] = await run(empty, empty);
+  assert.equal(res.result, 'absent'); assert.deepEqual(sent, ['QUISPE','20150101']); assert.equal(r.id, '20150101');
+  [res, , r] = await run(empty, {...empty, token:'g', occupiedIds:['20150101']});
+  assert.equal(res.result, 'absent'); assert.equal(r.id, '20150101-02');
+  [res] = await run({...empty, results:[{stage:'conflict'}]}, empty);
   assert.equal(res.result, 'seen');
-  [res] = await run([base, {token:'f', pagination:'next', results:[{stage:'not-visible'}]}]);
+  [res] = await run({...empty, pagination:'next'}, empty);
   assert.equal(res.result, 'unknown');
-  [res] = await run([base]);
+  [res] = await run(empty, empty, 'waiting');
   assert.equal(res.result, 'unknown');
-  [res] = await run([base], 'waiting');
-  assert.equal(res.result, 'unknown');
+});
+
+test('WebCeph 429: espera, recarga y frena el paso de páginas', () => {
+  assert.match(page, /const rateLimited=\(\)=>\/too many requests\/i/);
+  assert.match(page, /function auditList\(items\)\{\n if\(rateLimited\(\)\)return \{stage:'rate-limited'\}/);
+  assert.match(panel, /a\?\.stage==='rate-limited'\)\{if\(\+\+cools>3\)/);
+  assert.match(panel, /reply\.stage==='rate-limited'\)\{await coolDown\(tid\)/);
+  assert.match(panel, /prior=a\.token;await delay\(1500\);await send\(tid,'auditNext'/);
+});
+
+test('tras una carga, la siguiente ficha nueva se verifica sola', () => {
+  assert.match(panel, /setTimeout\(\(\)=>\{if\(!busy&&rows\[selected\]===n&&!runnable\(n\)\)audit\(true\);\},800\)/);
+  assert.doesNotMatch(panel, /Carga anterior detectada/);
 });
