@@ -677,3 +677,34 @@ test('casilla Telerradiografía con encabezado de aviso repetido durante el clic
  }
  assert.equal(changes,1);
 });
+
+test('el aviso se cierra al hacer clic: conserva el destino y rechaza cambios reales',async()=>{
+ for(const change of ['close','redraw','current','patient','number','date','occupied','duplicate']){
+  let listener,delivered=0,modal=true;
+  const location=new URL('https://webceph.com/es/records/demo/?current=700');
+  const body={innerText:'Registro 1 : 2025-05-12\nRegistro 1 · 2025-05-12'};
+  const box={innerText:'Siguiente paso: suba una telerradiografía lateral. Subir',querySelectorAll:()=>[btn]};
+  const card={innerText:'Registro 1 · 2025-05-12 ¿Subir fotos a este registro? Subir una telerradiografía lateral'};
+  class Input {type='file';isConnected=true;dispatchEvent(e){if(e.type==='change')delivered++;}}
+  const input=new Input();
+  const btn={innerText:'Subir',textContent:'Subir',parentElement:box,classList:{contains:()=>false},getAttribute:()=>null,contains:()=>false};
+  const action={...btn,innerText:'Subir una telerradiografía lateral',textContent:'Subir una telerradiografía lateral',parentElement:card,click(){
+    modal=false;body.innerText='Registro 1 : 2025-05-12';
+    if(change==='current')location.search='?current=701';
+    if(change==='patient')location.pathname='/es/records/other/';
+    if(change==='number')body.innerText='Registro 2 : 2025-05-12';
+    if(change==='date')body.innerText='Registro 1 : 2025-05-13';
+    if(change==='duplicate')body.innerText+='\nRegistro 2 : 2025-05-12';
+    if(change==='occupied')input.files=[{}];
+    listener({target:input,preventDefault(){},stopImmediatePropagation(){}});
+  }};
+  const ctx={document:{body,querySelectorAll:q=>q.startsWith('button')?(modal?[btn,action]:[change==='redraw'?{...btn}:btn]):[]},
+   location,URL,HTMLInputElement:Input,HTMLLabelElement:class{},
+   window:{addEventListener(k,f){listener=f},removeEventListener(){}},Event,DataTransfer:class{files=[];items={add:f=>this.files.push(f)}}};
+  vm.runInNewContext(page.slice(0,page.indexOf('chrome.runtime.onMessage.addListener'))+
+   'visible=()=>true;identity=()=>true;fileFrom=f=>f;globalThis.submit=upload;})();',ctx);
+  const attempt=ctx.submit({exam:'2025-05-12'},{name:'demo.jpg',size:10},true);
+  if(['close','redraw'].includes(change)){await attempt;assert.equal(delivered,1);}
+  else{await assert.rejects(attempt);assert.equal(delivered,0);}
+ }
+});
