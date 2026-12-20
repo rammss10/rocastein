@@ -530,3 +530,16 @@ test('lectura vacía conserva año de toma y nacimiento referencial sin confirma
  assert.equal(r.first,'ANA');assert.equal(r.last,'PEREZ LUNA');
  assert.match(readPackage('importador/panel.html'),/id="confirmDate"/);
 });
+
+test('fecha junto a hora requiere coincidencia de día y mes en varios ajustes',()=>{
+ const ctx={};vm.runInNewContext(readPackage('importador/parser.js'),ctx);
+ const p=ctx.RocaParser;
+ const hits=[40,65,65].map(threshold=>({timed:true,str:'21/08/2024',score:.7,weak:.51,margin:.09,threshold}));
+ assert.equal(p.timedDate(hits,'2024'),'2024-08-21');
+ assert.equal(p.timedDate(hits,'2025'),'');
+ assert.equal(p.timedDate([...hits,{...hits[0],str:'27/08/2024'}],'2024'),'');
+ assert.equal(p.timedDate(hits.map(h=>({...h,str:'31/04/2024'})),'2024'),'');
+ const r=p.parse('ANA 22 AÑOS PEREZ LUNA_20261116_201045 TOMADA 2024.jpg');
+ p.applyDate(r,p.timedDate(hits,r.takenYear));
+ assert.equal(r.exam,'2024-08-21');assert.equal(r.datePending,false);
+});
