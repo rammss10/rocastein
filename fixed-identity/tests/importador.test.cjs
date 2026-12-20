@@ -126,7 +126,8 @@ async function register({
   class TestDate extends Date { static now() { return clock; } }
   const context = vm.createContext({
     row, sequence, Date:TestDate, URL, URLSearchParams, FileReader,
-    document: {getElementById: getNode, querySelectorAll: () => []},
+    document: {getElementById: getNode, querySelectorAll: q => q==='[data-gender]' ?
+      ['Masculino','Femenino'].map(gender=>Object.assign(getNode(gender),{dataset:{gender}})):[]},
     localStorage: {
       getItem: key => data.get(key),
       setItem(key,value) {
@@ -195,7 +196,10 @@ async function register({
   URL.createObjectURL = () => 'blob:fake';
   URL.revokeObjectURL = () => {};
   vm.runInContext(panel + '\nrows=[row,...sequence];workTabId=7;show(0);', context);
-  for(const action of actions)await getNode(action).onclick();
+  for(const action of actions){
+    if(typeof action==='function')await action(getNode,calls);
+    else await getNode(action).onclick();
+  }
   const selectedRow=vm.runInContext('rows[selected]',context);
   return {calls, row, url, getNode, selectedRow, phase: JSON.parse(data.get('roca-import-checkpoints-v1')||'{}')[row.hash]?.phase};
 }
@@ -409,4 +413,30 @@ test('Subir en aviso lateral entrega el archivo una vez sin abrir el visor vací
  box.innerText='Siguiente paso: suba una panorámica. Subir';
  assert.equal(ctx.api.emptyLateralActions().length,0);
  assert.equal(changes,1);
+});
+
+test('al avanzar, cambiar género no vuelve a buscar ni modifica la verificación',async()=>{
+ const result=await register({followingRows:['Pendiente'],actions:['register',(get,calls)=>{
+  const checkpoint=calls.slice();
+  for(const gender of ['Masculino','Femenino']){
+   get(gender).onclick();
+   assert.equal(get('gender').value,gender);
+   assert.equal(get('register').disabled,false);
+  }
+  get('gender').value='Masculino';get('gender').oninput();
+  assert.deepEqual(calls,checkpoint);
+ }]});
+ assert.equal(result.selectedRow.gender,'Masculino');
+ assert.equal(result.row.gender,'Femenino');
+});
+test('salir de una edición hacia género no inicia búsquedas y mantiene bloqueo de identidad',async()=>{
+ for(const k of ['first','last','exam','id']){
+  const result=await register({actions:[get=>{
+   get(k).value=k==='exam'?'2025-01-01':'Cambio';
+   get(k).oninput();get(k).onblur?.();get('Masculino').onclick();
+  }]});
+  assert.equal(result.row.gender,'Masculino');
+  assert.equal(result.getNode('register').disabled,true);
+  assert.deepEqual(result.calls,[]);
+ }
 });
