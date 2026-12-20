@@ -159,6 +159,9 @@ async function register({
           })),occupiedIds:auditHit==='not-visible'?[]:[request.id]};
           if(kind==='searchPatient')return {ok:true,stage:'search-filled'};
           if(kind==='auditCase'){
+            if(failure==='blocked-slot')return {ok:true,stage:'waiting'};
+            if(failure==='slow-modal'&&calls.filter(k=>k==='auditCase').length<4)return {ok:true,stage:'waiting'};
+            if(failure==='image-arrived'&&afterAudit)return {ok:true,stage:'image'};
             if(activeRecord)assert.equal(id,8);
             if(failure==='changed-after-audit'&&afterAudit)return {ok:true,stage:'image'};
             afterAudit=true;
@@ -166,6 +169,7 @@ async function register({
           }
           if(kind==='locate') {url=root;return {ok:true,stage:'patient'};}
           if(kind==='record') {
+            auditStage='record-empty-confirmed';
             if(failure==='record-timeout'||failure==='record-uncertain')throw Error('The message port closed before a response was received.');
             return {ok:true,stage:'submitted'};
           }
@@ -462,4 +466,23 @@ test('se conserva el bloqueo ante coincidencia posible, cambio de ID o lista par
   assert.equal(result.calls.filter(k=>k==='auditList').length,1);
   assert.deepEqual(writeCalls(result.calls),[]);
  }
+});
+
+test('espera al cierre del diálogo al crear y envía una sola imagen',async()=>{
+ const r=await register({failure:'slow-modal'});
+ assert.equal(r.phase,'complete');
+ assert.equal(r.calls.slice(0,r.calls.indexOf('upload')).filter(k=>k==='auditCase').length,5);
+ assert.deepEqual(writeCalls(r.calls),['create','record','upload']);
+});
+test('si aparece una imagen en la segunda lectura, no envía ni marca envío',async()=>{
+ const r=await register({failure:'image-arrived'});
+ assert.equal(r.phase,'recordSubmitted');
+ assert.deepEqual(writeCalls(r.calls),['create','record']);
+ assert.match(r.getNode('message').textContent,/Verificar ficha abierta/);
+});
+test('si WebCeph sigue ocupado, conserva el registro y termina sin pedir otra alta',async()=>{
+ const r=await register({failure:'blocked-slot'});
+ assert.equal(r.phase,'recordSubmitted');
+ assert.deepEqual(writeCalls(r.calls),['create','record']);
+ assert.match(r.getNode('message').textContent,/No se envió/);
 });
