@@ -109,7 +109,7 @@ async function register({
   let url = activeRecord ? root : list;
   let afterAudit = false;
   const calls = [], fields = new Map(), data = new Map();
-  const row = {...request, file: {name: 'test.png',size:10,type:'image/png'}, hash: 'fake-hash',
+  const row = {...request, file: {webkitRelativePath:'Lote/test.png',name: 'test.png',size:10,type:'image/png'}, hash: 'fake-hash',
     previous, phase:completed?'complete':'',
     state:completed?'Carga detectada':previous?'Revisar envío anterior':'Pendiente', flags:[]};
   const sequence = followingRows.map((state,i)=>({...request,first:'Otra'+i,id:'TST-00'+(i+2),
@@ -199,7 +199,7 @@ async function register({
   });
   URL.createObjectURL = () => 'blob:fake';
   URL.revokeObjectURL = () => {};
-  vm.runInContext(panel + '\nrows=[row,...sequence];workTabId=7;show(0);', context);
+  vm.runInContext(panel + '\nrows=[row,...sequence];activeFiles=new Set(rows.map(r=>r.file));workTabId=7;show(0);', context);
   for(const action of actions){
     if(typeof action==='function')await action(getNode,calls);
     else await getNode(action).onclick();
@@ -726,4 +726,16 @@ test('recuperación automática limitada al selector sin entrega de la ficha act
   assert.equal(attempts,['miss','twice'].includes(mode)?2:1);
   assert.equal(checks,['ok','lost'].includes(mode)?0:1);
  }
+});
+test('carpeta activa excluye subcarpetas y bloquea archivos anteriores incluso con igual nombre',()=>{
+ const nodes={filename:{textContent:'Lote/a.jpg'},preview:{src:'blob:a'}};
+ const f={name:'a.jpg',webkitRelativePath:'Lote/a.jpg'},old={...f},nested={...f,webkitRelativePath:'Lote/copia/a.jpg'};
+ const ctx={$:k=>nodes[k],rows:[{file:f}],selected:0,url:'blob:a'};
+ vm.runInNewContext(panel.slice(panel.indexOf('function folderBatch'),panel.indexOf("$('files').onchange"))+';activeFiles.add(rows[0].file)',ctx);
+ const batch=ctx.folderBatch([f,nested]);
+ assert.equal(batch.direct.length,1);assert.equal(batch.direct[0],f);assert.equal(batch.skipped,1);
+ assert.equal(ctx.folderBatch([f,{...f,webkitRelativePath:'Otro/a.jpg'}]),null);
+ assert.equal(ctx.folderBatch([{name:'a.jpg'}]),null);
+ ctx.checkSource(ctx.rows[0]);ctx.rows[0].file=old;assert.throws(()=>ctx.checkSource(ctx.rows[0]));
+ ctx.rows[0].file=f;nodes.preview.src='blob:other';assert.throws(()=>ctx.checkSource(ctx.rows[0]));
 });
