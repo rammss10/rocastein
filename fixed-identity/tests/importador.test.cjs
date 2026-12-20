@@ -386,3 +386,27 @@ test('ventana de telerradiografía repite el encabezado sin duplicar el registro
  body.innerText=header.replace('05-12','05-11')+'\n'+root.innerText;
  assert.throws(()=>ctx.check(),/Cierra/);
 });
+
+test('Subir en aviso lateral entrega el archivo una vez sin abrir el visor vacío',async()=>{
+ let listener, changes=0;
+ const box={innerText:'Siguiente paso: suba una telerradiografía lateral. Las fotos subidas se guardan reducidas para WebCeph. Subir',querySelectorAll:()=>[btn]};
+ class Input {type='file';isConnected=true;dispatchEvent(e){if(e.type==='change')changes++;}}
+ const input=new Input();
+ const btn={innerText:'Subir',textContent:'Subir',parentElement:box,classList:{contains:()=>false},getAttribute:()=>null,
+ click(){listener({target:input,preventDefault(){},stopImmediatePropagation(){}})}};
+ const body={innerText:'Registro 1 : 2025-05-12'};
+ const ctx={document:{body,querySelectorAll:q=>q.startsWith('button')?[btn]:[]},
+ location:new URL('https://webceph.com/es/records/demo/?page=1'),URL,HTMLInputElement:Input,HTMLLabelElement:class{},
+ window:{addEventListener(k,f){listener=f},removeEventListener(){}},Event,DataTransfer:class{files=[];items={add:f=>this.files.push(f)}}};
+ vm.runInNewContext(page.slice(0,page.indexOf('chrome.runtime.onMessage.addListener'))+
+ 'visible=()=>true;identity=()=>true;fileFrom=f=>f;globalThis.api={auditCase,upload,openVerification,emptyLateralActions};})();',ctx);
+ const d={exam:'2025-05-12'};
+ assert.equal(ctx.api.auditCase(d).stage,'record-empty-confirmed');
+ assert.equal(ctx.api.openVerification(d,'https://webceph.com/es/records/demo/2025-05-12/digitization/').stage,'waiting');
+ await ctx.api.upload(d,{name:'demo.jpg',size:10},true);
+ assert.equal(changes,1);
+ await assert.rejects(ctx.api.upload({...d,exam:'2025-05-13'},{},true),/fecha/);
+ box.innerText='Siguiente paso: suba una panorámica. Subir';
+ assert.equal(ctx.api.emptyLateralActions().length,0);
+ assert.equal(changes,1);
+});
