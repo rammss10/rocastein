@@ -771,7 +771,7 @@ test('lista incompleta: búsqueda automática por apellido e ID', async () => {
   const src = panel.slice(panel.indexOf('// Read-only: filter a freshly loaded'), panel.indexOf('async function inspectListedRecord'));
   const run = async (byName, byId, filled='search-filled', reserved=new Set()) => {
     const sent = []; let phase = 0, seq = [];
-    const ctx = {stopRequested:false, delay:async()=>{}, goListPage:async()=>{}, chrome:{tabs:{reload:async()=>{seq=[];}}},
+    const ctx = {stopRequested:false, isBlocked:()=>false, delay:async()=>{}, goListPage:async()=>{seq=[];}, chrome:{tabs:{}},
       P:{normalize:x=>String(x).toUpperCase()}, isGeneratedId:()=>true,
       prepareDateId:(r,id)=>{r.id=id;}, nextDateId:r=>r.id+'-02',
       send:async(t,k,d)=>{sent.push(d.query);phase++;return {stage:filled};},
@@ -794,15 +794,21 @@ test('lista incompleta: búsqueda automática por apellido e ID', async () => {
   assert.equal(res.result, 'unknown');
 });
 
-test('WebCeph 429: espera, recarga y frena el paso de páginas', () => {
-  assert.match(page, /const rateLimited=\(\)=>\/too many requests\/i/);
-  assert.match(page, /function auditList\(items\)\{\n if\(rateLimited\(\)\)return \{stage:'rate-limited'\}/);
-  assert.match(panel, /a\?\.stage==='rate-limited'\)\{if\(\+\+cools>3\)/);
-  assert.match(panel, /reply\.stage==='rate-limited'\)\{await coolDown\(tid\)/);
+test('WebCeph 429/403: una pausa y luego solo se detiene, sin bloqueo forzado', async () => {
+  assert.match(page, /if\(\/too many requests\/i\.test\(t\)\)return 'rate-limited';if\(\/\^\\s\*403\\s\+forbidden\\b\/i/);
+  assert.match(page, /let out;const limit=rateLimited\(\);if\(limit\)out=\{stage:limit\};else switch/);
   assert.match(panel, /prior=a\.token;await delay\(1500\);await send\(tid,'auditNext'/);
+  const src = panel.slice(panel.indexOf('let lastCool=0;'), panel.indexOf('async function sendRaw'));
+  const ctx = {Error, String, sendRaw:async()=>({stage:'blocked'})};
+  vm.runInNewContext(src, ctx);
+  await assert.rejects(ctx.send(1,'ping',{}), /Proceso detenido/);
+  ctx.sendRaw = async()=>({stage:'list'});
+  assert.equal((await ctx.send(1,'ping',{})).stage, 'list');
+  assert.match(panel, /async function coolDown\(tid\)\{if\(Date\.now\(\)-lastCool<5\*60000\)throw Error\(blockedText\);/);
+  assert.doesNotMatch(panel, /blockedUntil/);
 });
 
 test('tras una carga, la siguiente ficha nueva se verifica sola', () => {
-  assert.match(panel, /setTimeout\(\(\)=>\{if\(!busy&&rows\[selected\]===n&&!runnable\(n\)\)audit\(true\);\},800\)/);
+  assert.match(panel, /setTimeout\(\(\)=>\{if\(!busy&&rows\[selected\]===n&&!runnable\(n\)\)audit\(true\);\},5000\)/);
   assert.doesNotMatch(panel, /Carga anterior detectada/);
 });
