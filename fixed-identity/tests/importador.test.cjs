@@ -520,3 +520,13 @@ test('fecha amarilla DD/MM/AAAA, desacuerdo, año y fecha referencial',()=>{
  p.applyDate(row,'2024-07-04');assert.equal(row.exam,'');
  p.applyDate(row,'');assert.equal(row.exam,'');
 });
+
+test('lectura vacía conserva año de toma y nacimiento referencial sin confirmar la fecha',()=>{
+ const ctx={};vm.runInNewContext(readPackage('importador/parser.js'),ctx);
+ const p=ctx.RocaParser,r=p.parse('ANA 22 AÑOS PEREZ LUNA_20261116_201045 TOMADA 2025 - C1 (2).jpg');
+ p.applyDate(r,'');
+ assert.equal(r.exam,'2025-11-16');assert.equal(r.birth,'2003-01-01');
+ assert.equal(r.datePending,true);assert.equal(r.reportedAge,22);
+ assert.equal(r.first,'ANA');assert.equal(r.last,'PEREZ LUNA');
+ assert.match(readPackage('importador/panel.html'),/id="confirmDate"/);
+});
