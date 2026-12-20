@@ -368,3 +368,21 @@ test('al registrar no recorre el lote y espacia los intentos sin duplicar la car
  assert(calls.filter(k=>k==='verify').length<=26);
  assert.deepEqual(writeCalls(calls),['create','record','upload']);
 });
+
+test('ventana de telerradiografía repite el encabezado sin duplicar el registro',()=>{
+ const header='Registro 1 : 2025-05-12';
+ const root={innerText:header+'\nTelerradiografía\nSuba aquí esta foto. Podrá volver en cuanto termine la carga.\nElegir un archivo',contains:()=>true};
+ const choice={classList:{contains:()=>false},getAttribute:()=>null,parentElement:root,innerText:'Elegir un archivo',textContent:'Elegir un archivo',closest:()=>null};
+ const body={innerText:header+'\n'+root.innerText};
+ const ctx={document:{body,querySelectorAll:()=>[choice]}};
+ vm.runInNewContext(page.slice(0,page.indexOf('chrome.runtime.onMessage.addListener'))+
+ 'visible=()=>true;globalThis.check=recordDates;globalThis.action=lateralAction;})();',ctx);
+ assert.deepEqual([...ctx.check()],['2025-05-12']);
+ assert.equal(ctx.action(),choice);
+ body.innerText+='\n'+header;
+ assert.throws(()=>ctx.check(),/Cierra/);
+ body.innerText=header.replace('1 :','2 :')+'\n'+root.innerText;
+ assert.throws(()=>ctx.check(),/Cierra/);
+ body.innerText=header.replace('05-12','05-11')+'\n'+root.innerText;
+ assert.throws(()=>ctx.check(),/Cierra/);
+});
