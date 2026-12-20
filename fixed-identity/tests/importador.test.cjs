@@ -125,7 +125,7 @@ async function register({
   }
   class TestDate extends Date { static now() { return clock; } }
   const context = vm.createContext({
-    row, sequence, Date:TestDate, URL, URLSearchParams, FileReader,
+    row, sequence, Blob, crypto:require('node:crypto').webcrypto, Date:TestDate, URL, URLSearchParams, FileReader,
     document: {getElementById: getNode, querySelectorAll: q => q==='[data-gender]' ?
       ['Masculino','Femenino'].map(gender=>Object.assign(getNode(gender),{dataset:{gender}})):[]},
     localStorage: {
@@ -295,8 +295,8 @@ test('Verificar ficha abierta usa la pestaña visible y reconoce una carga exist
   const result=await register({previous:'uploadSubmitted',activeRecord:true,
     auditStage:'image',actions:['auditOpen']});
   assert.deepEqual(writeCalls(result.calls), []);
-  assert.equal(result.phase,'complete');
-  assert.equal(result.row.state,'Ya se encuentra registrada');
+  assert.equal(result.phase,'uploadSubmitted');
+  assert.equal(result.row.state,'Imagen por comparar');
 });
 
 test('un registro confirmado vacío reanuda solo la carga tras la autorización', async () => {
@@ -340,7 +340,7 @@ test('una ficha cargada con imagen existente sigue protegida al verificarla otra
   const result=await register({previous:'complete',completed:true,auditStage:'image',actions:['auditSelected']});
   assert(result.calls.includes('auditCase'));
   assert.deepEqual(writeCalls(result.calls), []);
-  assert.equal(result.row.state,'Ya se encuentra registrada');
+  assert.equal(result.row.state,'Imagen por comparar');
   assert.equal(result.getNode('register').disabled,true);
   assert.equal(result.getNode('prepareRegistration').hidden,true);
 });
@@ -620,4 +620,32 @@ test('botón azul con cierre y segundo paso Elegir un archivo: una sola entrega'
  assert.equal(changes,1);
  assert.deepEqual(steps,['azul','archivo']);
  assert.equal(input.files[0].name,'demo.jpg');
+});
+
+test('una imagen sin historial no completa la fila ni permite un envío duplicado',async()=>{
+ const r=await register({auditStage:'image',actions:['audit']});
+ assert.equal(r.row.state,'Imagen por comparar');
+ assert.equal(r.getNode('register').disabled,true);
+ assert.equal(r.phase,undefined);
+ assert.deepEqual(writeCalls(r.calls),[]);
+});
+test('el lote vuelve a consultar incluso los antiguos positivos sin comprobante',async()=>{
+ const r=await register({previous:'complete',completed:true,auditStage:'image',actions:['audit']});
+ assert(r.calls.includes('auditList'));
+ assert.equal(r.row.state,'Imagen por comparar');
+ assert.equal(r.getNode('confirmExisting').hidden,false);
+ assert.deepEqual(writeCalls(r.calls),[]);
+});
+test('confirmación explícita y verificación posterior conservan comprobante de identidad',async()=>{
+ const r=await register({activeRecord:true,auditStage:'image',actions:['auditOpen','confirmExisting','auditOpen']});
+ assert.equal(r.row.state,'Ya se encuentra registrada');
+ assert.equal(r.phase,'complete');
+ assert.deepEqual(writeCalls(r.calls),[]);
+});
+test('la huella de un archivo no acredita una fecha distinta',async()=>{
+ const r=await register({activeRecord:true,auditStage:'image',actions:['auditOpen','confirmExisting',get=>{
+  get('exam').value='2025-02-02';get('exam').oninput();
+ },'auditOpen']});
+ assert.equal(r.row.state,'Imagen por comparar');
+ assert.deepEqual(writeCalls(r.calls),[]);
 });
