@@ -560,3 +560,32 @@ test('editar fecha recalcula ID y conserva IDs escritos manualmente',async()=>{
  }]});
  assert.deepEqual(writeCalls(r.calls),[]);
 });
+
+test('dos botones para el mismo registro: usa solo el del aviso de creación',async()=>{
+ let listener, changes=0;
+ const box={innerText:'Siguiente paso: suba una telerradiografía lateral. Las fotos subidas se guardan reducidas para WebCeph. Subir',querySelectorAll:()=>[btn]};
+ class Input {type='file';isConnected=true;dispatchEvent(e){if(e.type==='change')changes++;}}
+ const input=new Input();
+ const btn={innerText:'Subir',textContent:'Subir',parentElement:box,classList:{contains:()=>false},getAttribute:()=>null,
+ click(){listener({target:input,preventDefault(){},stopImmediatePropagation(){}})}};
+ const body={innerText:'Registro 1 : 2025-05-12'};
+ const card={innerText:'Registro 1 · 2025-05-12 ¿Subir fotos a este registro? Empiece con una telerradiografía lateral. Subir una telerradiografía lateral Más tarde'};
+ const action={...btn,innerText:'Subir una telerradiografía lateral',textContent:'Subir una telerradiografía lateral',parentElement:card,contains:()=>false};
+ btn.contains=()=>false;btn.click=()=>assert.fail('No debe pulsar el segundo botón');
+ body.innerText+='\n'+card.innerText;
+ const ctx={document:{body,querySelectorAll:q=>q.startsWith('button')?[btn,action]:[]},
+ location:new URL('https://webceph.com/es/records/demo/?page=1'),URL,HTMLInputElement:Input,HTMLLabelElement:class{},
+ window:{addEventListener(k,f){listener=f},removeEventListener(){}},Event,DataTransfer:class{files=[];items={add:f=>this.files.push(f)}}};
+ vm.runInNewContext(page.slice(0,page.indexOf('chrome.runtime.onMessage.addListener'))+
+ 'visible=()=>true;identity=()=>true;fileFrom=f=>f;globalThis.api={auditCase,upload,openVerification,emptyLateralActions};})();',ctx);
+ const d={exam:'2025-05-12'};
+ assert.equal(ctx.api.auditCase(d).stage,'record-empty-confirmed');
+ assert.equal(ctx.api.openVerification(d,'https://webceph.com/es/records/demo/2025-05-12/digitization/').stage,'waiting');
+ await ctx.api.upload(d,{name:'demo.jpg',size:10},true);
+ assert.equal(changes,1);
+ for(const other of ['Registro 2 · 2025-05-12','Registro 1 · 2025-05-13']){
+  body.innerText=other+'\n'+card.innerText;
+  await assert.rejects(ctx.api.upload(d,{name:'demo.jpg',size:10},true),/Cierra/);
+ }
+ assert.equal(changes,1);
+});
