@@ -55,3 +55,20 @@ test('Rocabado: aprende sola al guardar sólo tras la primera autorización', ()
   // Drive sync still uploads only the newest six.
   assert.match(sync, /\.slice\(-6\),R,6\)/);
 });
+
+test('Rocabado: EP3 se ancla en Ba y los puntos puestos a mano guían al resto', () => {
+  const E = engine();
+  const im = flat(1000, 900);
+  const refs = [0, 1, 2].map(i => ({im, points: {...shift(anchors, i, -i), ...shift(rocabado, i, -i)}}));
+  // Same skull, neck shifted 60 px back: the user marked EP1–EP3 by hand.
+  const neck = shift(rocabado, -60, 20);
+  const fixed = {Occ_McG: neck.Occ_McG, Od_AntInf: neck.Od_AntInf, Od_Apice: neck.Od_Apice};
+  const out = E.propose(refs, im, anchors, 10, fixed);
+  const at = n => out.points.find(q => q.name === n);
+  assert.equal(at('Od_Apice').method, 'manual');
+  for (const n of ['C1_Sup', 'C1_Inf', 'C2_Espin', 'C3']) assert.ok(Math.hypot(at(n).x - neck[n][0], at(n).y - neck[n][1]) < 8, n);
+  // Without manual points, EP3 follows Ba.
+  const ba = {...anchors, Ba: [anchors.Ba[0] - 12, anchors.Ba[1] + 6]};
+  assert.ok(E.chain.Od_Apice === 'Ba');
+  assert.ok(Number.isFinite(E.propose(refs, im, ba).points.find(q => q.name === 'Od_Apice').x));
+});
